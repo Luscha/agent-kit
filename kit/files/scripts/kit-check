@@ -15,6 +15,11 @@ else
   sha() { tr -d '\r' | shasum -a 256 | cut -d' ' -f1; }
 fi
 
+# Every file of a folder with its hash, in a stable order: POSIX tools only, so it runs on BusyBox and macOS too.
+tree() {
+  (cd "$1" && find . -type f | LC_ALL=C sort | while IFS= read -r f; do printf '%s %s\n' "$f" "$(sha < "$f")"; done)
+}
+
 block() {
   tr -d '\r' < "$1" | awk -v b="<!-- agent-kit:begin $2 -->" -v e="<!-- agent-kit:end $2 -->" '
     $0 == e { inside = 0 }
@@ -88,7 +93,7 @@ for dir in .agents/skills .claude/skills; do
     [ "$declared" = "$name" ] || fail "$skill/SKILL.md declares name '$declared'; it must equal the folder name"
     if [ ! -d "$other/$name" ]; then
       fail "skill $name is in $dir but not in $other: every tool must see the same skills"
-    elif ! diff -r --strip-trailing-cr "$skill" "$other/$name" >/dev/null 2>&1; then
+    elif [ "$(tree "$skill")" != "$(tree "$other/$name")" ]; then
       fail "skill $name differs between .agents/skills and .claude/skills"
     fi
   done

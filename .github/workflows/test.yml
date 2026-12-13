@@ -1,0 +1,33 @@
+name: test
+
+# The kit's shell scripts run on GNU, BSD and BusyBox tools, so the suite runs on all three.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: git config --global user.name ci && git config --global user.email ci@example.com
+      - run: npm test
+
+  busybox:
+    runs-on: ubuntu-latest
+    container: node:22-alpine
+    timeout-minutes: 10
+    steps:
+      - run: apk add --no-cache git
+      - uses: actions/checkout@v4
+      - run: git config --global --add safe.directory '*' && git config --global user.name ci && git config --global user.email ci@example.com
+      - run: npm test

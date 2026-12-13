@@ -307,3 +307,15 @@ test('a CRLF client still checks out every shell file the kit ships with LF', ()
     assert.doesNotMatch(fs.readFileSync(path.join(clone, rel), 'utf8'), /\r/, `${rel} was checked out with CRLF`);
   }
 });
+
+test('kit-check finds a skill that differs between the two folders, but not one that differs only in CRLF', { skip: !hasSh && 'no sh' }, () => {
+  const repo = tempRepo();
+  init(repo);
+  const claudeCopy = path.join(repo, '.claude/skills/done-check/SKILL.md');
+  fs.writeFileSync(claudeCopy, fs.readFileSync(claudeCopy, 'utf8').replace(/\n/g, '\r\n'));
+  assert.equal(kitCheck(repo).status, 0, 'CRLF alone is not a difference');
+  fs.appendFileSync(claudeCopy, 'One more step.\r\n');
+  const result = kitCheck(repo);
+  assert.equal(result.status, 1);
+  assert.match(result.stdout, /skill done-check differs between \.agents\/skills and \.claude\/skills/);
+});
