@@ -37,6 +37,16 @@ In a project with `package.json`, `npm install` does it for you.
 - It asks before an outward action: a deploy, a secret, a payment, a message to people.
 - "Done" comes with what it checked. If it does not say how it checked, ask.
 
+## Before a merge
+
+Run the signoff on your pushed branch:
+
+```sh
+sh scripts/signoff
+```
+
+It runs the commands in `scripts/signoff.conf` and, on green, marks the commit with the `signoff` status on GitHub. A change merges only with that status on its last commit. After a new commit or a rebase, run it again.
+
 ## Useful requests
 
 | Say | The agent runs |

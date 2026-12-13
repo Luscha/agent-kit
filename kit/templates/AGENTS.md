@@ -14,7 +14,7 @@ TODO: who decides product, design and release questions.
 
 ## Check
 
-TODO: the one command that must pass before a change is done.
+{{checkLine}}
 
 ## Layout
 
@@ -35,6 +35,8 @@ TODO: what a capable newcomer would get wrong here.
 {{block:testing}}
 
 {{block:autonomy}}
+
+{{block:signoff}}
 
 {{block:decisions}}
 

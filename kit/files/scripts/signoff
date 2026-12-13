@@ -1,0 +1,44 @@
+#!/bin/sh
+# Runs this repository's full check on a clean, pushed HEAD and records a green result as GitHub
+# commit statuses: "signoff", and "signoff/e2e" when an e2e command is set. It uses no CI minutes.
+# It comes from agent-kit: change it there. The commands live in scripts/signoff.conf.
+set -u
+cd "$(git rev-parse --show-toplevel)" || exit 2
+
+SIGNOFF_CHECK=''
+SIGNOFF_E2E=''
+[ -f scripts/signoff.conf ] && . ./scripts/signoff.conf
+[ -n "$SIGNOFF_CHECK" ] || { echo "signoff: set SIGNOFF_CHECK in scripts/signoff.conf"; exit 2; }
+
+clean() { [ -z "$(git status --porcelain)" ]; }
+clean || { echo "signoff: the tree has changes or untracked files: commit or stash them first"; exit 2; }
+
+sha=$(git rev-parse HEAD)
+branch=$(git rev-parse --abbrev-ref HEAD)
+remote=$(git ls-remote origin "refs/heads/$branch" 2>/dev/null | cut -f1)
+[ "$remote" = "$sha" ] || { echo "signoff: push HEAD first: origin/$branch is not $sha"; exit 2; }
+repo=$(gh repo view --json nameWithOwner --jq .nameWithOwner) || { echo "signoff: gh cannot see this repository: run gh auth login"; exit 2; }
+
+passed=''
+step() {
+  context=$1 command=$2
+  echo "signoff: $context: $command"
+  start=$(date +%s)
+  sh -c "$command" || { echo "signoff: $context failed; no status posted"; exit 1; }
+  # The status must describe the commit that ran: a moved HEAD or a changed tree voids the run.
+  [ "$(git rev-parse HEAD)" = "$sha" ] && clean ||
+    { echo "signoff: HEAD moved or tracked files changed during $context; no status posted"; exit 1; }
+  passed="$passed$context|$command passed in $(( $(date +%s) - start ))s
+"
+}
+
+step signoff "$SIGNOFF_CHECK"
+[ -n "$SIGNOFF_E2E" ] && step signoff/e2e "$SIGNOFF_E2E"
+
+printf '%s' "$passed" | while IFS='|' read -r context description; do
+  [ -n "$context" ] || continue
+  gh api -X POST "repos/$repo/statuses/$sha" -f state=success -f context="$context" \
+    -f description="$(printf '%s' "$description" | cut -c1-140)" >/dev/null ||
+    { echo "signoff: posting $context failed"; exit 1; }
+  echo "signoff: $context posted on $sha"
+done

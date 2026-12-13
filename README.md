@@ -29,13 +29,30 @@ Everything outside the markers belongs to the repository. `.agent-kit.json` reco
 ## Commands
 
 ```sh
-node tools/agent-kit.mjs init <repo> [--name N] [--autonomy A0|A1|A2|A3] [--no-semantic-commits] [--no-human-only-commits]
+node tools/agent-kit.mjs init <repo> [--name N] [--autonomy A0|A1|A2|A3] [--check CMD] [--e2e CMD] [--ci none|light|full]
+                         [--no-semantic-commits] [--no-human-only-commits]
 node tools/agent-kit.mjs check <repo>     # drift: edited here, changed in the kit, new in the kit
 node tools/agent-kit.mjs update <repo>    # replace untouched managed text; report the edited text as a conflict
 node tools/agent-kit.mjs install          # compare your global files and skills with the kit; --write applies
 ```
 
 `init` and `update` write files and never commit. Review the diff, then commit on a branch.
+
+## Signoff and CI minutes
+
+Hosted CI minutes are limited on private repositories, so the default gate runs on a developer's machine.
+
+- `scripts/signoff` runs the commands in `scripts/signoff.conf` on a clean, pushed HEAD. On green it posts the `signoff` commit status, and `signoff/e2e` when `SIGNOFF_E2E` is set. Statuses cost no minutes.
+- E2E is opt-in: leave `SIGNOFF_E2E` empty and only `signoff` is posted.
+- `--ci` sets hosted CI per repository:
+
+| `ci` | Hosted workflow |
+|---|---|
+| `none` (default) | None. |
+| `light` | `kit-check` and commit messages on pull requests, with older runs cancelled. About 1 billed minute per push to a PR. |
+| `full` | None from the kit: the project runs its own CI. |
+
+A local status is self-attested, and GitHub enforces a required status on a private repository only on paid plans. The reviewer checks that `signoff` is on the head commit before a merge.
 
 ## Rules for this repository
 

@@ -7,8 +7,10 @@ import { fileURLToPath } from 'node:url';
 
 export const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MANIFEST = '.agent-kit.json';
-const DEFAULT_OPTIONS = { semanticCommits: true, humanOnlyCommits: true };
-const EXECUTABLE = ['.githooks/commit-msg', 'scripts/kit-check'];
+const DEFAULT_OPTIONS = { semanticCommits: true, humanOnlyCommits: true, ci: 'none' };
+const EXECUTABLE = ['.githooks/commit-msg', 'scripts/kit-check', 'scripts/signoff'];
+const WORKFLOW = '.github/workflows/agent-kit.yml';
+export const CI_MODES = ['none', 'light', 'full'];
 
 const read = (p) => fs.readFileSync(p, 'utf8');
 const lf = (text) => text.replace(/\r/g, '');
@@ -88,6 +90,25 @@ function enabled(name, options) {
   return true;
 }
 
+// Only "light" ships the kit's workflow: "none" spends no CI minutes, "full" leaves CI to the project.
+const fileEnabled = (rel, options) => rel !== WORKFLOW || options.ci === 'light';
+
+const shQuote = (value) => `'${String(value ?? '').replace(/'/g, "'\\''")}'`;
+const fill = (text, vars) => text.replace(/\{\{(\w+)\}\}/g, (_, k) => vars[k] ?? `{{${k}}}`);
+
+function templateVars(repo, { name, autonomy, check, e2e }, options) {
+  const ci = `Hosted CI: ${options.ci}.`;
+  return {
+    name: name ?? path.basename(path.resolve(repo)),
+    autonomy,
+    checkLine: check
+      ? `\`${check}\` must pass before a change is done. \`scripts/signoff\` runs it on the head commit before a merge. ${ci}`
+      : `TODO: the one command that must pass before a change is done. Set it in \`scripts/signoff.conf\` too. ${ci}`,
+    checkConf: shQuote(check),
+    e2eConf: shQuote(e2e),
+  };
+}
+
 function templateBlocks(kit, file) {
   const text = read(path.join(kit, 'kit', 'templates', file));
   return [...text.matchAll(/^\{\{block:([a-z0-9-]+)\}\}$/gm)].map((m) => m[1]);
@@ -97,7 +118,7 @@ export function renderTemplate(kit, file, vars, options) {
   const out = [];
   for (const line of lf(read(path.join(kit, 'kit', 'templates', file))).split('\n')) {
     const m = line.match(/^\{\{block:([a-z0-9-]+)\}\}$/);
-    if (!m) out.push(line.replace(/\{\{(\w+)\}\}/g, (_, k) => vars[k] ?? `{{${k}}}`));
+    if (!m) out.push(fill(line, vars));
     else if (enabled(m[1], options)) out.push(...blockLines(m[1], policy(kit, m[1])));
   }
   return out.join('\n').replace(/\n{3,}/g, '\n\n');
@@ -113,7 +134,7 @@ export function desired(kit, options) {
   }
   const files = path.join(kit, 'kit', 'files');
   for (const rel of listFiles(files)) {
-    if (rel !== 'CLAUDE.md') items.set(rel, { file: rel, body: read(path.join(files, rel)) });
+    if (rel !== 'CLAUDE.md' && fileEnabled(rel, options)) items.set(rel, { file: rel, body: read(path.join(files, rel)) });
   }
   const skills = path.join(kit, 'skills');
   for (const rel of listFiles(skills)) {
@@ -181,11 +202,12 @@ function adoptExisting(kit, repo, report) {
   return null;
 }
 
-export function init(repo, { name, autonomy = 'A0', options: given = {} } = {}, kit = KIT) {
+export function init(repo, { name, autonomy = 'A0', check: checkCommand, e2e, options: given = {} } = {}, kit = KIT) {
   if (readManifest(repo)) throw new Error(`${MANIFEST} exists: use "update"`);
   const options = { ...DEFAULT_OPTIONS, ...given };
   const report = { changed: [], conflicts: [], notes: [] };
-  const vars = { name: name ?? path.basename(path.resolve(repo)), autonomy };
+  if (!CI_MODES.includes(options.ci)) throw new Error(`ci takes ${CI_MODES.join(', ')}`);
+  const vars = templateVars(repo, { name, autonomy, check: checkCommand, e2e }, options);
 
   const existing = adoptExisting(kit, repo, report);
   let agents = existing ?? renderTemplate(kit, 'AGENTS.md', vars, options);
@@ -221,7 +243,7 @@ export function init(repo, { name, autonomy = 'A0', options: given = {} } = {}, 
   for (const rel of listFiles(scaffold)) {
     const target = path.join(repo, rel);
     if (fs.existsSync(target)) continue;
-    write(target, read(path.join(scaffold, rel)));
+    write(target, fill(read(path.join(scaffold, rel)), vars));
     report.changed.push(rel);
   }
 
@@ -359,7 +381,7 @@ function parseArgs(argv) {
     else if (a === '--semantic-commits') args.semanticCommits = true;
     else if (a === '--no-human-only-commits') args.humanOnlyCommits = false;
     else if (a === '--human-only-commits') args.humanOnlyCommits = true;
-    else if (a === '--name' || a === '--autonomy') args[a.slice(2)] = argv[++i];
+    else if (['--name', '--autonomy', '--ci', '--check', '--e2e'].includes(a)) args[a.slice(2)] = argv[++i];
     else args._.push(a);
   }
   return args;
@@ -373,9 +395,10 @@ function printReport(report) {
 }
 
 const USAGE = `agent-kit ${kitVersion()}
-  init <repo> [--name N] [--autonomy A0|A1|A2|A3] [--no-semantic-commits] [--no-human-only-commits]
+  init <repo> [--name N] [--autonomy A0|A1|A2|A3] [--check CMD] [--e2e CMD] [--ci none|light|full]
+              [--no-semantic-commits] [--no-human-only-commits]
   check <repo>
-  update <repo> [--force] [--[no-]semantic-commits] [--[no-]human-only-commits]
+  update <repo> [--force] [--ci none|light|full] [--[no-]semantic-commits] [--[no-]human-only-commits]
   install [--write]      compare (or write) your global instruction files and skills`;
 
 function main(argv) {
@@ -384,9 +407,13 @@ function main(argv) {
   const options = {};
   if ('semanticCommits' in args) options.semanticCommits = args.semanticCommits;
   if ('humanOnlyCommits' in args) options.humanOnlyCommits = args.humanOnlyCommits;
+  if (args.ci) options.ci = args.ci;
+  if (args.ci && !CI_MODES.includes(args.ci)) throw new Error(`--ci takes ${CI_MODES.join(', ')}`);
   if (args.autonomy && !/^A[0-3]$/.test(args.autonomy)) throw new Error('--autonomy takes A0, A1, A2 or A3');
 
-  if (command === 'init' && repo) return printReport(init(repo, { name: args.name, autonomy: args.autonomy, options }));
+  if (command === 'init' && repo) {
+    return printReport(init(repo, { name: args.name, autonomy: args.autonomy, check: args.check, e2e: args.e2e, options }));
+  }
   if (command === 'update' && repo) return printReport(update(repo, { force: args.force, options }));
   if (command === 'check' && repo) {
     const { problems, updates } = check(repo);

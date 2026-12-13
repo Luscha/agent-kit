@@ -185,3 +185,81 @@ test('the kit itself holds no personal or temporary paths', () => {
   const hits = tracked.filter((f) => personal.test(fs.readFileSync(path.join(KIT, f), 'utf8')));
   assert.deepEqual(hits, []);
 });
+
+function signoffRepo({ check, e2e } = {}) {
+  const origin = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-kit-origin-'));
+  execFileSync('git', ['init', '-q', '--bare', origin]);
+  const repo = tempRepo();
+  init(repo, { check, e2e });
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' });
+  git('-c', 'user.name=t', '-c', 'user.email=t@example.com', 'add', '-A');
+  git('-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '-m', 'chore(kit): init');
+  git('remote', 'add', 'origin', origin);
+  git('push', '-q', 'origin', 'HEAD:refs/heads/main');
+  git('branch', '-M', 'main');
+
+  const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-kit-bin-'));
+  const log = path.join(bin, 'gh.log');
+  fs.writeFileSync(path.join(bin, 'gh'), `#!/bin/sh\ncase "$1" in\n  repo) echo owner/demo ;;\n  api) echo "$@" >> '${log.replace(/\\/g, '/')}' ;;\nesac\n`, { mode: 0o755 });
+  const run = () => spawnSync('sh', ['scripts/signoff'], {
+    cwd: repo, encoding: 'utf8', env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}` },
+  });
+  const posted = () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : '');
+  return { repo, git, run, posted, sha: git('rev-parse', 'HEAD').trim() };
+}
+
+test('the kit workflow ships only with ci "light"', () => {
+  const none = tempRepo();
+  init(none);
+  assert.ok(!fs.existsSync(path.join(none, '.github/workflows/agent-kit.yml')));
+  const light = tempRepo();
+  init(light, { options: { ci: 'light' } });
+  assert.ok(fs.existsSync(path.join(light, '.github/workflows/agent-kit.yml')));
+  update(light, { options: { ci: 'none' } });
+  assert.ok(!fs.existsSync(path.join(light, '.github/workflows/agent-kit.yml')));
+  assert.deepEqual(check(light), { problems: [], updates: [] });
+});
+
+test('init writes the check command into AGENTS.md and signoff.conf, quoted for sh', { skip: !hasSh && 'no sh' }, () => {
+  const repo = tempRepo();
+  init(repo, { check: `echo "it's ok"` });
+  assert.match(readText(repo, 'AGENTS.md'), /`echo "it's ok"` must pass before a change is done/);
+  const out = spawnSync('sh', ['-c', '. ./scripts/signoff.conf && printf %s "$SIGNOFF_CHECK"'], { cwd: repo, encoding: 'utf8' });
+  assert.equal(out.stdout, `echo "it's ok"`);
+});
+
+test('signoff posts both statuses on the head commit only when every command passes', { skip: !hasSh && 'no sh' }, () => {
+  const s = signoffRepo({ check: 'true', e2e: 'true' });
+  const result = s.run();
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  const posted = s.posted();
+  assert.match(posted, new RegExp(`repos/owner/demo/statuses/${s.sha} .*context=signoff `));
+  assert.match(posted, /context=signoff\/e2e/);
+
+  const failing = signoffRepo({ check: 'true', e2e: 'false' });
+  assert.equal(failing.run().status, 1);
+  assert.equal(failing.posted(), '');
+});
+
+test('signoff without an e2e command posts only "signoff"', { skip: !hasSh && 'no sh' }, () => {
+  const s = signoffRepo({ check: 'true' });
+  assert.equal(s.run().status, 0);
+  assert.doesNotMatch(s.posted(), /signoff\/e2e/);
+  assert.match(s.posted(), /context=signoff /);
+});
+
+test('signoff refuses a dirty tree, an unpushed HEAD, and a check that changes tracked files', { skip: !hasSh && 'no sh' }, () => {
+  const dirty = signoffRepo({ check: 'true' });
+  fs.writeFileSync(path.join(dirty.repo, 'new.txt'), 'x');
+  assert.equal(dirty.run().status, 2);
+
+  const unpushed = signoffRepo({ check: 'true' });
+  unpushed.git('-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '--allow-empty', '-m', 'chore(x): local');
+  assert.equal(unpushed.run().status, 2);
+
+  const mutating = signoffRepo({ check: 'echo changed >> AGENTS.md' });
+  const result = mutating.run();
+  assert.equal(result.status, 1);
+  assert.match(result.stdout, /tracked files changed/);
+  for (const s of [dirty, unpushed, mutating]) assert.equal(s.posted(), '');
+});
