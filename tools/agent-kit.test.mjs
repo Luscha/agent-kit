@@ -1,0 +1,187 @@
+import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+import { check, composeGlobal, init, install, KIT, readBlock, update } from './agent-kit.mjs';
+
+const hasSh = spawnSync('sh', ['-c', 'exit 0']).status === 0;
+
+function tempRepo(files = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-kit-repo-'));
+  execFileSync('git', ['init', '-q', dir]);
+  for (const [rel, text] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+    fs.writeFileSync(path.join(dir, rel), text);
+  }
+  return dir;
+}
+
+function tempKit() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-kit-kit-'));
+  for (const sub of ['policies', 'kit', 'skills', 'personal', 'package.json']) {
+    fs.cpSync(path.join(KIT, sub), path.join(dir, sub), { recursive: true });
+  }
+  return dir;
+}
+
+const readText = (repo, rel) => fs.readFileSync(path.join(repo, rel), 'utf8');
+
+function kitCheck(repo) {
+  return spawnSync('sh', ['scripts/kit-check'], { cwd: repo, encoding: 'utf8' });
+}
+
+function commitMsg(repo, message) {
+  const file = path.join(repo, 'MSG');
+  fs.writeFileSync(file, message);
+  return spawnSync('sh', ['.githooks/commit-msg', file], { cwd: repo, encoding: 'utf8' }).status;
+}
+
+test('init gives an empty repository every kit file, and kit-check passes', { skip: !hasSh && 'no sh' }, () => {
+  const repo = tempRepo();
+  const report = init(repo, { name: 'Demo', autonomy: 'A1' });
+  assert.deepEqual(report.conflicts, []);
+  const agents = readText(repo, 'AGENTS.md');
+  assert.match(agents, /^# Demo\n/);
+  assert.match(agents, /## Autonomy: A1/);
+  assert.notEqual(readBlock(agents, 'quality-bar'), null);
+  assert.equal(readText(repo, 'CLAUDE.md'), '@AGENTS.md\n');
+  for (const rel of ['REVIEW.md', 'docs/GLOSSARY.md', 'docs/adr/README.md', 'docs/adr/0000-template.md',
+    '.agents/skills/done-check/SKILL.md', '.claude/skills/done-check/SKILL.md', '.agent-kit.json']) {
+    assert.ok(fs.existsSync(path.join(repo, rel)), rel);
+  }
+  assert.deepEqual(check(repo), { problems: [], updates: [] });
+  const result = kitCheck(repo);
+  assert.equal(result.status, 0, result.stdout);
+});
+
+test('init moves the rules of an existing CLAUDE.md into AGENTS.md', () => {
+  const repo = tempRepo({ 'CLAUDE.md': '# Legacy\n\nNever touch the billing table.\n' });
+  init(repo);
+  const agents = readText(repo, 'AGENTS.md');
+  assert.match(agents, /Never touch the billing table\./);
+  assert.notEqual(readBlock(agents, 'header'), null);
+  assert.ok(agents.indexOf('agent-kit:begin header') > agents.indexOf('# Legacy'));
+  assert.equal(readText(repo, 'CLAUDE.md'), '@AGENTS.md\n');
+});
+
+test('init does not take over a file the project already owns', () => {
+  const repo = tempRepo({ '.githooks/commit-msg': '#!/bin/sh\nexit 0\n' });
+  const report = init(repo);
+  assert.ok(report.conflicts.some((c) => c.startsWith('.githooks/commit-msg')));
+  assert.equal(readText(repo, '.githooks/commit-msg'), '#!/bin/sh\nexit 0\n');
+});
+
+test('a block edited by hand is reported by check and by kit-check', { skip: !hasSh && 'no sh' }, () => {
+  const repo = tempRepo();
+  init(repo);
+  const file = path.join(repo, 'AGENTS.md');
+  fs.writeFileSync(file, readText(repo, 'AGENTS.md').replace('Do not overfit.', 'Overfit when in a hurry.'));
+  assert.deepEqual(check(repo).problems, ['AGENTS.md#quality-bar: edited in this repository']);
+  const result = kitCheck(repo);
+  assert.equal(result.status, 1);
+  assert.match(result.stdout, /AGENTS.md#quality-bar was edited/);
+});
+
+test('update replaces untouched blocks, keeps edited ones, and never touches project text', () => {
+  const kit = tempKit();
+  const repo = tempRepo();
+  init(repo, {}, kit);
+  const agentsFile = path.join(repo, 'AGENTS.md');
+  const projectLine = 'Refunds go through the support desk only.';
+  fs.writeFileSync(agentsFile, readText(repo, 'AGENTS.md')
+    .replace('TODO: what a capable newcomer would get wrong here.', projectLine)
+    .replace('No praise, no softening.', 'Be kind.'));
+
+  for (const name of ['quality-bar', 'challenge']) {
+    const p = path.join(kit, 'policies', `${name}.md`);
+    fs.writeFileSync(p, `${fs.readFileSync(p, 'utf8')}- A new rule for ${name}.\n`);
+  }
+  assert.ok(check(repo, kit).updates.includes('AGENTS.md#quality-bar: changed in the kit'));
+
+  const report = update(repo, {}, kit);
+  const agents = readText(repo, 'AGENTS.md');
+  assert.match(readBlock(agents, 'quality-bar'), /A new rule for quality-bar/);
+  assert.match(readBlock(agents, 'challenge'), /Be kind\./);
+  assert.doesNotMatch(readBlock(agents, 'challenge'), /A new rule for challenge/);
+  assert.ok(report.conflicts.some((c) => c.startsWith('AGENTS.md#challenge')));
+  assert.match(agents, new RegExp(projectLine));
+  assert.deepEqual(check(repo, kit).problems, ['AGENTS.md#challenge: edited in this repository']);
+});
+
+test('turning an option off removes its block on update', () => {
+  const repo = tempRepo();
+  init(repo);
+  assert.notEqual(readBlock(readText(repo, 'AGENTS.md'), 'commit-attribution'), null);
+  update(repo, { options: { humanOnlyCommits: false } });
+  assert.equal(readBlock(readText(repo, 'AGENTS.md'), 'commit-attribution'), null);
+  assert.deepEqual(check(repo), { problems: [], updates: [] });
+});
+
+test('kit-check accepts a CRLF checkout of the managed text', { skip: !hasSh && 'no sh' }, () => {
+  const repo = tempRepo();
+  init(repo);
+  for (const rel of ['AGENTS.md', 'REVIEW.md', 'docs/adr/0000-template.md']) {
+    const file = path.join(repo, rel);
+    fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace(/\n/g, '\r\n'));
+  }
+  const result = kitCheck(repo);
+  assert.equal(result.status, 0, result.stdout);
+});
+
+test('kit-check refuses personal paths and a CLAUDE.md with rules', { skip: !hasSh && 'no sh' }, () => {
+  const repo = tempRepo();
+  init(repo);
+  const agents = path.join(repo, 'AGENTS.md');
+  fs.writeFileSync(agents, readText(repo, 'AGENTS.md').replace('TODO: one line per top-level folder that an agent must know.',
+    'Run C:\\Users\\someone\\tools\\x.ps1 first.'));
+  fs.writeFileSync(path.join(repo, 'CLAUDE.md'), '@AGENTS.md\nAlso be careful.\n');
+  const result = kitCheck(repo);
+  assert.equal(result.status, 1);
+  assert.match(result.stdout, /AGENTS.md holds a personal or temporary path/);
+  assert.match(result.stdout, /CLAUDE.md must hold only the line @AGENTS.md/);
+});
+
+test('commit-msg enforces the format and the attribution rule only when enabled', { skip: !hasSh && 'no sh' }, () => {
+  const repo = tempRepo();
+  init(repo);
+  assert.equal(commitMsg(repo, 'feat(auth): refuse an expired invite\n'), 0);
+  assert.equal(commitMsg(repo, 'update stuff\n'), 1);
+  assert.equal(commitMsg(repo, 'fix: no scope\n'), 1);
+  assert.equal(commitMsg(repo, 'fix(api): ok\n\nCo-Authored-By: Claude <noreply@anthropic.com>\n'), 1);
+  assert.equal(commitMsg(repo, 'fix(api): ok\n\nCo-Authored-By: Jane Doe <jane@example.com>\n'), 0);
+  assert.equal(commitMsg(repo, 'Merge branch main\n'), 0);
+  update(repo, { options: { semanticCommits: false, humanOnlyCommits: false } });
+  assert.equal(commitMsg(repo, 'update stuff\n\nCo-Authored-By: Claude <noreply@anthropic.com>\n'), 0);
+});
+
+test('install only compares until asked to write, then backs up what it replaces', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-kit-home-'));
+  fs.mkdirSync(path.join(home, '.claude'));
+  fs.writeFileSync(path.join(home, '.claude', 'CLAUDE.md'), 'old rules\n');
+  const rows = install({ home, platform: 'linux' });
+  assert.equal(rows.find((r) => r.path === '~/.claude/CLAUDE.md').state, 'differs');
+  assert.equal(fs.readFileSync(path.join(home, '.claude', 'CLAUDE.md'), 'utf8'), 'old rules\n');
+  assert.ok(!fs.existsSync(path.join(home, '.codex')));
+
+  install({ home, platform: 'linux', write: true });
+  assert.equal(fs.readFileSync(path.join(home, '.claude', 'CLAUDE.md'), 'utf8'), composeGlobal(KIT, 'linux'));
+  assert.ok(fs.readdirSync(path.join(home, '.claude')).some((f) => f.startsWith('CLAUDE.md.bak-')));
+  assert.ok(install({ home, platform: 'linux' }).every((r) => r.state === 'same'));
+});
+
+test('the global file holds the Windows notes only on Windows', () => {
+  assert.match(composeGlobal(KIT, 'win32'), /## Windows machine notes/);
+  assert.doesNotMatch(composeGlobal(KIT, 'linux'), /## Windows machine notes/);
+});
+
+test('the kit itself holds no personal or temporary paths', () => {
+  const personal = /\/Users\/[A-Za-z0-9._-]+\/|[A-Za-z]:[\\/]Users[\\/][A-Za-z0-9._-]+|\/home\/[A-Za-z0-9._-]+\/|\/private\/tmp\/|[\\/]scratchpad[\\/]/;
+  const skip = new Set(['kit/files/scripts/kit-check', 'tools/agent-kit.test.mjs']);
+  const tracked = execFileSync('git', ['ls-files', '-co', '--exclude-standard'], { cwd: KIT, encoding: 'utf8' })
+    .split('\n').filter((f) => f && !skip.has(f));
+  assert.ok(tracked.length > 10, 'the kit must be a git repository');
+  const hits = tracked.filter((f) => personal.test(fs.readFileSync(path.join(KIT, f), 'utf8')));
+  assert.deepEqual(hits, []);
+});

@@ -1,0 +1,35 @@
+#!/bin/sh
+# Checks a commit message against the options in .agent-kit.json. It comes from agent-kit: change it there.
+# Usage: commit-msg <message-file>
+set -u
+root=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
+manifest="$root/.agent-kit.json"
+on() { grep -q "\"$1\": *true" "$manifest" 2>/dev/null; }
+
+msg=$(tr -d '\r' < "$1" | grep -v '^#')
+subject=$(printf '%s\n' "$msg" | sed -n '/[^[:space:]]/{p;q;}')
+status=0
+
+case $subject in
+  Merge\ *|Revert\ *|fixup!\ *|squash!\ *|amend!\ *) exit 0 ;;
+esac
+
+if on semanticCommits; then
+  if ! printf '%s\n' "$subject" | grep -qE '^(feat|fix|refactor|perf|test|docs|chore|build|ci|style|revert)\([A-Za-z0-9._/,-]+\)!?: .+'; then
+    echo "commit-msg: the first line must read type(scope): what changed, for example: fix(auth): refuse an expired invite"
+    status=1
+  fi
+  if [ "${#subject}" -gt 200 ]; then
+    echo "commit-msg: the first line has ${#subject} characters; the limit is 200. Put each further entry on its own line."
+    status=1
+  fi
+fi
+
+if on humanOnlyCommits; then
+  if printf '%s\n' "$msg" | grep -qiE '^co-authored-by:.*(claude|anthropic|openai|chatgpt|codex|copilot|gemini|cursor|devin|aider)|generated with|claude-session:|claude\.ai/code'; then
+    echo "commit-msg: remove the AI attribution (a Co-Authored-By trailer, a session link or a 'generated with' line)."
+    status=1
+  fi
+fi
+
+exit "$status"

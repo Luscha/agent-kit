@@ -1,0 +1,23 @@
+{
+  "policies": [
+    "quality-bar",
+    "challenge",
+    "testing",
+    "autonomy",
+    "delegation",
+    "writing",
+    "comments",
+    "commits",
+    "commit-attribution"
+  ],
+  "windows": "windows.md",
+  "instructions": [
+    { "tool": "Claude Code", "path": "~/.claude/CLAUDE.md" },
+    { "tool": "Codex", "path": "~/.codex/AGENTS.md" },
+    { "tool": "OpenCode", "path": "~/.config/opencode/AGENTS.md" }
+  ],
+  "skills": [
+    { "tool": "Claude Code", "path": "~/.claude/skills" },
+    { "tool": "Codex", "path": "~/.codex/skills" }
+  ]
+}

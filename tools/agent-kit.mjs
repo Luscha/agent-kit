@@ -1,0 +1,415 @@
+#!/usr/bin/env node
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+export const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const MANIFEST = '.agent-kit.json';
+const DEFAULT_OPTIONS = { semanticCommits: true, humanOnlyCommits: true };
+const EXECUTABLE = ['.githooks/commit-msg', 'scripts/kit-check'];
+
+const read = (p) => fs.readFileSync(p, 'utf8');
+const lf = (text) => text.replace(/\r/g, '');
+
+// Must equal kit-check's hash: carriage returns removed, then SHA-256 of the bytes.
+export const sha = (text) => crypto.createHash('sha256').update(lf(text)).digest('hex');
+
+const beginMarker = (name) => `<!-- agent-kit:begin ${name} -->`;
+const endMarker = (name) => `<!-- agent-kit:end ${name} -->`;
+
+function write(file, text) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, text);
+}
+
+function listFiles(dir, base = dir) {
+  if (!fs.existsSync(dir)) return [];
+  return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    const full = path.join(dir, entry.name);
+    return entry.isDirectory() ? listFiles(full, base) : [path.relative(base, full).split(path.sep).join('/')];
+  });
+}
+
+export function kitVersion(kit = KIT) {
+  return JSON.parse(read(path.join(kit, 'package.json'))).version;
+}
+
+function policy(kit, name) {
+  return `${lf(read(path.join(kit, 'policies', `${name}.md`))).replace(/\n+$/, '')}\n`;
+}
+
+// Lines strictly between the markers, each ending in "\n"; null when the block is absent.
+export function readBlock(text, name) {
+  const lines = lf(text).split('\n');
+  const b = lines.indexOf(beginMarker(name));
+  const e = lines.indexOf(endMarker(name), b + 1);
+  if (b < 0 || e < 0) return null;
+  const inner = lines.slice(b + 1, e);
+  return inner.length ? `${inner.join('\n')}\n` : '';
+}
+
+const eolOf = (text) => (text.includes('\r\n') ? '\r\n' : '\n');
+const blockLines = (name, body) => [beginMarker(name), ...body.replace(/\n$/, '').split('\n'), endMarker(name)];
+
+export function replaceBlock(text, name, body) {
+  const eol = eolOf(text);
+  const lines = lf(text).split('\n');
+  const b = lines.indexOf(beginMarker(name));
+  const e = lines.indexOf(endMarker(name), b + 1);
+  lines.splice(b, e - b + 1, ...blockLines(name, body));
+  return lines.join(eol);
+}
+
+export function insertBlock(text, name, body) {
+  const eol = eolOf(text);
+  const lines = lf(text).replace(/\n+$/, '').split('\n');
+  const block = blockLines(name, body);
+  const h1 = lines.findIndex((l) => l.startsWith('# '));
+  if (name === 'header' && h1 >= 0) lines.splice(h1 + 1, 0, '', ...block);
+  else lines.push('', ...block);
+  return `${lines.join(eol)}${eol}`;
+}
+
+export function removeBlock(text, name) {
+  const eol = eolOf(text);
+  const lines = lf(text).split('\n');
+  const b = lines.indexOf(beginMarker(name));
+  const e = lines.indexOf(endMarker(name), b + 1);
+  const blankAfter = lines[e + 1] === '' ? 1 : 0;
+  lines.splice(b, e - b + 1 + blankAfter);
+  return lines.join(eol);
+}
+
+function enabled(name, options) {
+  if (name === 'commits') return options.semanticCommits;
+  if (name === 'commit-attribution') return options.humanOnlyCommits;
+  return true;
+}
+
+function templateBlocks(kit, file) {
+  const text = read(path.join(kit, 'kit', 'templates', file));
+  return [...text.matchAll(/^\{\{block:([a-z0-9-]+)\}\}$/gm)].map((m) => m[1]);
+}
+
+export function renderTemplate(kit, file, vars, options) {
+  const out = [];
+  for (const line of lf(read(path.join(kit, 'kit', 'templates', file))).split('\n')) {
+    const m = line.match(/^\{\{block:([a-z0-9-]+)\}\}$/);
+    if (!m) out.push(line.replace(/\{\{(\w+)\}\}/g, (_, k) => vars[k] ?? `{{${k}}}`));
+    else if (enabled(m[1], options)) out.push(...blockLines(m[1], policy(kit, m[1])));
+  }
+  return out.join('\n').replace(/\n{3,}/g, '\n\n');
+}
+
+// Everything the kit owns in a repository: blocks keyed "file#name", whole files keyed by path.
+export function desired(kit, options) {
+  const items = new Map();
+  for (const file of ['AGENTS.md', 'REVIEW.md']) {
+    for (const name of templateBlocks(kit, file)) {
+      if (enabled(name, options)) items.set(`${file}#${name}`, { file, name, body: policy(kit, name) });
+    }
+  }
+  const files = path.join(kit, 'kit', 'files');
+  for (const rel of listFiles(files)) {
+    if (rel !== 'CLAUDE.md') items.set(rel, { file: rel, body: read(path.join(files, rel)) });
+  }
+  const skills = path.join(kit, 'skills');
+  for (const rel of listFiles(skills)) {
+    const body = read(path.join(skills, rel));
+    items.set(`.agents/skills/${rel}`, { file: `.agents/skills/${rel}`, body });
+    items.set(`.claude/skills/${rel}`, { file: `.claude/skills/${rel}`, body });
+  }
+  return items;
+}
+
+function readManifest(repo) {
+  const file = path.join(repo, MANIFEST);
+  return fs.existsSync(file) ? JSON.parse(read(file)) : null;
+}
+
+function writeManifest(repo, version, options, managed) {
+  const sorted = Object.fromEntries(Object.entries(managed).sort(([a], [b]) => a.localeCompare(b)));
+  write(path.join(repo, MANIFEST), `${JSON.stringify({ kit: 'agent-kit', version, options, managed: sorted }, null, 2)}\n`);
+}
+
+function current(repo, key, item) {
+  const file = path.join(repo, item.file);
+  if (!fs.existsSync(file)) return null;
+  return item.name ? readBlock(read(file), item.name) : read(file);
+}
+
+function addPrepareScript(repo, report) {
+  const file = path.join(repo, 'package.json');
+  if (!fs.existsSync(file)) {
+    report.notes.push('Each clone runs once: git config core.hooksPath .githooks');
+    return;
+  }
+  const pkg = JSON.parse(read(file));
+  const hook = 'git config core.hooksPath .githooks';
+  if (pkg.scripts?.prepare?.includes(hook)) return;
+  if (pkg.scripts?.prepare) {
+    report.notes.push(`package.json already has a prepare script: add "${hook}" to it by hand`);
+    return;
+  }
+  pkg.scripts = { ...pkg.scripts, prepare: hook };
+  write(file, `${JSON.stringify(pkg, null, 2)}\n`);
+  report.changed.push('package.json (prepare script sets the hooks path)');
+}
+
+function setExecutable(repo) {
+  for (const rel of EXECUTABLE) {
+    const file = path.join(repo, rel);
+    if (fs.existsSync(file)) fs.chmodSync(file, 0o755);
+  }
+}
+
+function adoptExisting(kit, repo, report) {
+  const agents = path.join(repo, 'AGENTS.md');
+  const claude = path.join(repo, 'CLAUDE.md');
+  const claudeText = fs.existsSync(claude) ? lf(read(claude)).trim() : '';
+  const claudeHasRules = claudeText !== '' && claudeText !== '@AGENTS.md';
+  if (fs.existsSync(agents)) {
+    if (claudeHasRules) report.conflicts.push('CLAUDE.md holds rules and AGENTS.md exists: merge CLAUDE.md into AGENTS.md by hand, then leave only @AGENTS.md');
+    return read(agents);
+  }
+  if (claudeHasRules) {
+    report.changed.push('AGENTS.md (moved from CLAUDE.md)');
+    return read(claude);
+  }
+  return null;
+}
+
+export function init(repo, { name, autonomy = 'A0', options: given = {} } = {}, kit = KIT) {
+  if (readManifest(repo)) throw new Error(`${MANIFEST} exists: use "update"`);
+  const options = { ...DEFAULT_OPTIONS, ...given };
+  const report = { changed: [], conflicts: [], notes: [] };
+  const vars = { name: name ?? path.basename(path.resolve(repo)), autonomy };
+
+  const existing = adoptExisting(kit, repo, report);
+  let agents = existing ?? renderTemplate(kit, 'AGENTS.md', vars, options);
+  if (existing !== null) {
+    for (const blockName of templateBlocks(kit, 'AGENTS.md')) {
+      if (enabled(blockName, options) && readBlock(agents, blockName) === null) agents = insertBlock(agents, blockName, policy(kit, blockName));
+    }
+    report.notes.push('AGENTS.md kept its own text: compare it with the kit template sections (What this is, Owner, Autonomy, Check, Layout, Invariants, Traps)');
+  } else {
+    report.changed.push('AGENTS.md');
+  }
+  write(path.join(repo, 'AGENTS.md'), agents);
+
+  const claude = path.join(repo, 'CLAUDE.md');
+  if (!report.conflicts.some((c) => c.startsWith('CLAUDE.md'))) {
+    if (!fs.existsSync(claude) || lf(read(claude)).trim() !== '@AGENTS.md') report.changed.push('CLAUDE.md');
+    write(claude, '@AGENTS.md\n');
+  }
+
+  const review = path.join(repo, 'REVIEW.md');
+  if (fs.existsSync(review)) {
+    let text = read(review);
+    for (const blockName of templateBlocks(kit, 'REVIEW.md')) {
+      if (readBlock(text, blockName) === null) text = insertBlock(text, blockName, policy(kit, blockName));
+    }
+    write(review, text);
+  } else {
+    write(review, renderTemplate(kit, 'REVIEW.md', vars, options));
+    report.changed.push('REVIEW.md');
+  }
+
+  const scaffold = path.join(kit, 'kit', 'scaffold');
+  for (const rel of listFiles(scaffold)) {
+    const target = path.join(repo, rel);
+    if (fs.existsSync(target)) continue;
+    write(target, read(path.join(scaffold, rel)));
+    report.changed.push(rel);
+  }
+
+  const managed = {};
+  for (const [key, item] of desired(kit, options)) {
+    const have = current(repo, key, item);
+    if (item.name) {
+      managed[key] = sha(have ?? '');
+    } else if (have === null || sha(have) === sha(item.body)) {
+      if (have === null) report.changed.push(key);
+      write(path.join(repo, item.file), item.body);
+      managed[key] = sha(item.body);
+    } else {
+      report.conflicts.push(`${key} exists with other content: kept it; agent-kit does not manage it`);
+    }
+  }
+  setExecutable(repo);
+  addPrepareScript(repo, report);
+  writeManifest(repo, kitVersion(kit), options, managed);
+  report.changed.push(MANIFEST);
+  report.notes.push(`Mark the scripts executable in git: git add --chmod=+x ${EXECUTABLE.join(' ')}`);
+  return report;
+}
+
+export function check(repo, kit = KIT) {
+  const manifest = readManifest(repo);
+  if (!manifest) return { problems: [`${MANIFEST} is missing: run "init"`], updates: [] };
+  const problems = [];
+  const updates = [];
+  const want = desired(kit, manifest.options);
+  if (manifest.version !== kitVersion(kit)) updates.push(`kit ${manifest.version} → ${kitVersion(kit)}`);
+  for (const [key, hash] of Object.entries(manifest.managed)) {
+    const item = want.get(key) ?? (key.includes('#') ? { file: key.split('#')[0], name: key.split('#')[1] } : { file: key });
+    const have = current(repo, key, item);
+    if (have === null) problems.push(`${key}: missing`);
+    else if (sha(have) !== hash) problems.push(`${key}: edited in this repository`);
+    if (!want.has(key)) updates.push(`${key}: no longer in the kit`);
+    else if (sha(want.get(key).body) !== hash) updates.push(`${key}: changed in the kit`);
+  }
+  for (const key of want.keys()) if (!(key in manifest.managed)) updates.push(`${key}: new in the kit`);
+  return { problems, updates };
+}
+
+export function update(repo, { force = false, options: given = {} } = {}, kit = KIT) {
+  const manifest = readManifest(repo);
+  if (!manifest) throw new Error(`${MANIFEST} is missing: use "init"`);
+  const options = { ...DEFAULT_OPTIONS, ...manifest.options, ...given };
+  const want = desired(kit, options);
+  const managed = {};
+  const report = { changed: [], conflicts: [], notes: [] };
+  const keys = new Set([...Object.keys(manifest.managed), ...want.keys()]);
+
+  for (const key of keys) {
+    const recorded = manifest.managed[key];
+    const item = want.get(key) ?? (key.includes('#') ? { file: key.split('#')[0], name: key.split('#')[1] } : { file: key });
+    const file = path.join(repo, item.file);
+    const have = current(repo, key, item);
+    const untouched = force || have === null || (recorded !== undefined && sha(have) === recorded);
+    const wanted = want.get(key);
+
+    if (wanted && have !== null && sha(have) === sha(wanted.body)) {
+      managed[key] = sha(wanted.body);
+    } else if (!untouched) {
+      report.conflicts.push(`${key}: edited in this repository; kept it (use --force to overwrite)`);
+      managed[key] = recorded;
+    } else if (!wanted) {
+      if (have !== null) {
+        if (item.name) write(file, removeBlock(read(file), item.name));
+        else fs.rmSync(file);
+        report.changed.push(`${key} (removed)`);
+      }
+    } else {
+      if (!item.name) write(file, wanted.body);
+      else if (have === null) write(file, insertBlock(fs.existsSync(file) ? read(file) : '', item.name, wanted.body));
+      else write(file, replaceBlock(read(file), item.name, wanted.body));
+      report.changed.push(key);
+      managed[key] = sha(wanted.body);
+    }
+  }
+  setExecutable(repo);
+  const version = report.conflicts.length ? manifest.version : kitVersion(kit);
+  writeManifest(repo, version, options, managed);
+  return report;
+}
+
+const expandHome = (p, home) => (p.startsWith('~/') ? path.join(home, p.slice(2)) : p);
+
+export function composeGlobal(kit = KIT, platform = process.platform) {
+  const config = JSON.parse(read(path.join(kit, 'personal', 'install.json')));
+  const parts = [lf(read(path.join(kit, 'personal', 'AGENTS.md'))).replace(/\n+$/, '')];
+  for (const name of config.policies) parts.push(policy(kit, name).replace(/\n$/, ''));
+  if (platform === 'win32') parts.push(lf(read(path.join(kit, 'personal', config.windows))).replace(/\n+$/, ''));
+  const stamp = `<!-- Generated by agent-kit ${kitVersion(kit)} install. Edit agent-kit, not this file. -->`;
+  return `${stamp}\n\n${parts.join('\n\n')}\n`;
+}
+
+export function install({ write: doWrite = false, home = os.homedir(), platform = process.platform } = {}, kit = KIT) {
+  const config = JSON.parse(read(path.join(kit, 'personal', 'install.json')));
+  const text = composeGlobal(kit, platform);
+  const rows = [];
+  const stamp = new Date().toISOString().slice(0, 10).replaceAll('-', '');
+  for (const target of config.instructions) {
+    const file = expandHome(target.path, home);
+    const have = fs.existsSync(file) ? read(file) : null;
+    const state = have === null ? 'missing' : sha(have) === sha(text) ? 'same' : 'differs';
+    rows.push({ tool: target.tool, path: target.path, state });
+    if (doWrite && state !== 'same') {
+      if (have !== null) fs.copyFileSync(file, `${file}.bak-${stamp}`);
+      write(file, text);
+    }
+  }
+  const skillSources = [path.join(kit, 'skills'), path.join(kit, 'personal', 'skills')];
+  for (const target of config.skills) {
+    const dir = expandHome(target.path, home);
+    for (const source of skillSources) {
+      for (const rel of listFiles(source)) {
+        const file = path.join(dir, rel);
+        const body = read(path.join(source, rel));
+        const have = fs.existsSync(file) ? read(file) : null;
+        const state = have === null ? 'missing' : sha(have) === sha(body) ? 'same' : 'differs';
+        rows.push({ tool: target.tool, path: `${target.path}/${rel}`, state });
+        if (doWrite && state !== 'same') write(file, body);
+      }
+    }
+  }
+  return rows;
+}
+
+function parseArgs(argv) {
+  const args = { _: [] };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '--force' || a === '--write') args[a.slice(2)] = true;
+    else if (a === '--no-semantic-commits') args.semanticCommits = false;
+    else if (a === '--semantic-commits') args.semanticCommits = true;
+    else if (a === '--no-human-only-commits') args.humanOnlyCommits = false;
+    else if (a === '--human-only-commits') args.humanOnlyCommits = true;
+    else if (a === '--name' || a === '--autonomy') args[a.slice(2)] = argv[++i];
+    else args._.push(a);
+  }
+  return args;
+}
+
+function printReport(report) {
+  for (const c of report.changed) console.log(`  changed   ${c}`);
+  for (const c of report.conflicts) console.log(`  conflict  ${c}`);
+  for (const n of report.notes) console.log(`  note      ${n}`);
+  return report.conflicts.length ? 1 : 0;
+}
+
+const USAGE = `agent-kit ${kitVersion()}
+  init <repo> [--name N] [--autonomy A0|A1|A2|A3] [--no-semantic-commits] [--no-human-only-commits]
+  check <repo>
+  update <repo> [--force] [--[no-]semantic-commits] [--[no-]human-only-commits]
+  install [--write]      compare (or write) your global instruction files and skills`;
+
+function main(argv) {
+  const args = parseArgs(argv);
+  const [command, repo] = args._;
+  const options = {};
+  if ('semanticCommits' in args) options.semanticCommits = args.semanticCommits;
+  if ('humanOnlyCommits' in args) options.humanOnlyCommits = args.humanOnlyCommits;
+  if (args.autonomy && !/^A[0-3]$/.test(args.autonomy)) throw new Error('--autonomy takes A0, A1, A2 or A3');
+
+  if (command === 'init' && repo) return printReport(init(repo, { name: args.name, autonomy: args.autonomy, options }));
+  if (command === 'update' && repo) return printReport(update(repo, { force: args.force, options }));
+  if (command === 'check' && repo) {
+    const { problems, updates } = check(repo);
+    for (const p of problems) console.log(`  problem   ${p}`);
+    for (const u of updates) console.log(`  update    ${u}`);
+    if (!problems.length && !updates.length) console.log('  up to date');
+    return problems.length || updates.length ? 1 : 0;
+  }
+  if (command === 'install') {
+    const rows = install({ write: args.write });
+    for (const r of rows) console.log(`  ${r.state.padEnd(8)} ${r.tool.padEnd(12)} ${r.path}`);
+    if (!args.write) console.log('  (check only: run with --write to apply; existing instruction files are backed up)');
+    return 0;
+  }
+  console.log(USAGE);
+  return command ? 2 : 0;
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try {
+    process.exitCode = main(process.argv.slice(2));
+  } catch (err) {
+    console.error(`agent-kit: ${err.message}`);
+    process.exitCode = 2;
+  }
+}

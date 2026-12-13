@@ -1,0 +1,98 @@
+#!/bin/sh
+# Guards the agent instruction files of this repository. It comes from agent-kit: change it there.
+# Exit status 1 when any check fails.
+set -u
+cd "$(git rev-parse --show-toplevel 2>/dev/null || pwd)" || exit 1
+
+status=0
+fail() { printf 'kit-check: %s\n' "$*"; status=1; }
+warn() { printf 'kit-check: warning: %s\n' "$*"; }
+
+# Hashes ignore carriage returns, so a CRLF checkout matches the manifest that agent-kit wrote.
+if command -v sha256sum >/dev/null 2>&1; then
+  sha() { tr -d '\r' | sha256sum | cut -d' ' -f1; }
+else
+  sha() { tr -d '\r' | shasum -a 256 | cut -d' ' -f1; }
+fi
+
+block() {
+  tr -d '\r' < "$1" | awk -v b="<!-- agent-kit:begin $2 -->" -v e="<!-- agent-kit:end $2 -->" '
+    $0 == e { inside = 0 }
+    inside { print }
+    $0 == b { inside = 1 }'
+}
+
+files=$(git ls-files -co --exclude-standard -- '*AGENTS.md' '*CLAUDE.md' 'REVIEW.md' \
+  '.agents/*' '.claude/*' 'docs/adr/*' 'docs/GLOSSARY.md' 'docs/WORKING-WITH-AGENTS.md' 2>/dev/null)
+
+[ -f AGENTS.md ] || fail "AGENTS.md is missing"
+
+personal='/Users/[A-Za-z0-9._-]+/|[A-Za-z]:[\\/]Users[\\/][A-Za-z0-9._-]+|/home/[A-Za-z0-9._-]+/|/private/tmp/|[\\/]scratchpad[\\/]'
+
+while IFS= read -r f; do
+  [ -n "$f" ] && [ -f "$f" ] || continue
+  case $f in
+    CLAUDE.md|*/CLAUDE.md)
+      [ "$(tr -d '\r' < "$f" | grep -v '^[[:space:]]*$')" = "@AGENTS.md" ] ||
+        fail "$f must hold only the line @AGENTS.md: put its rules in AGENTS.md" ;;
+    AGENTS.md|*/AGENTS.md)
+      size=$(wc -c < "$f" | tr -d ' ')
+      if [ "$size" -gt 24576 ]; then fail "$f is $size bytes; the limit is 24576: move procedures to skills and plans to docs"
+      elif [ "$size" -gt 16384 ]; then warn "$f is $size bytes; aim for under 16384"; fi ;;
+  esac
+  grep -nIE "$personal" "$f" | while IFS= read -r hit; do
+    printf 'kit-check: %s:%s\n' "$f" "$hit"
+  done
+  grep -qIE "$personal" "$f" && fail "$f holds a personal or temporary path (lines above): use a repository-relative path"
+  if grep -q 'agent-kit:begin' "$f"; then
+    bad=$(tr -d '\r' < "$f" | awk '
+      /^<!-- agent-kit:begin [a-z0-9-]+ -->$/ { if (open != "") bad = bad " nested:" $3; open = $3; next }
+      /^<!-- agent-kit:end [a-z0-9-]+ -->$/ { if (open != $3) bad = bad " stray-end:" $3; open = ""; next }
+      END { if (open != "") bad = bad " unclosed:" open; print bad }')
+    [ -z "$bad" ] || fail "$f has broken agent-kit markers:$bad"
+  fi
+done <<EOF
+$files
+EOF
+
+if [ -f .agent-kit.json ]; then
+  entries=$(tr -d '\r' < .agent-kit.json | sed -n 's/^ *"\([^"]*\)": "\([0-9a-f]\{64\}\)",\{0,1\}$/\1 \2/p')
+  while read -r key want; do
+    [ -n "$key" ] || continue
+    case $key in
+      *'#'*)
+        file=${key%%#*}; name=${key#*#}
+        if [ ! -f "$file" ] || ! tr -d '\r' < "$file" | grep -qx "<!-- agent-kit:begin $name -->"; then
+          fail "$file lacks the agent-kit block $name: run agent-kit update"; continue
+        fi
+        have=$(block "$file" "$name" | sha) ;;
+      *)
+        if [ ! -f "$key" ]; then fail "$key is missing: run agent-kit update"; continue; fi
+        have=$(sha < "$key") ;;
+    esac
+    [ "$have" = "$want" ] ||
+      fail "$key was edited in this repository: make the change in agent-kit, or run agent-kit update"
+  done <<EOF
+$entries
+EOF
+fi
+
+for dir in .agents/skills .claude/skills; do
+  [ -d "$dir" ] || continue
+  other=.agents/skills; [ "$dir" = .agents/skills ] && other=.claude/skills
+  for skill in "$dir"/*/; do
+    [ -d "$skill" ] || continue
+    name=$(basename "$skill")
+    [ -f "$skill/SKILL.md" ] || { fail "$skill has no SKILL.md"; continue; }
+    declared=$(tr -d '\r' < "$skill/SKILL.md" | sed -n 's/^name: *//p' | head -n 1)
+    [ "$declared" = "$name" ] || fail "$skill/SKILL.md declares name '$declared'; it must equal the folder name"
+    if [ ! -d "$other/$name" ]; then
+      fail "skill $name is in $dir but not in $other: every tool must see the same skills"
+    elif ! diff -r --strip-trailing-cr "$skill" "$other/$name" >/dev/null 2>&1; then
+      fail "skill $name differs between .agents/skills and .claude/skills"
+    fi
+  done
+done
+
+[ "$status" -eq 0 ] && echo "kit-check: ok"
+exit "$status"

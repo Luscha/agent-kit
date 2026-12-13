@@ -1,0 +1,17 @@
+{
+  "name": "agent-kit",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Shared rules, skills and checks for coding agents, for any tool.",
+  "type": "module",
+  "bin": {
+    "agent-kit": "tools/agent-kit.mjs"
+  },
+  "scripts": {
+    "test": "node --test tools/agent-kit.test.mjs",
+    "check": "node --test tools/agent-kit.test.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
