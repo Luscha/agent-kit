@@ -94,5 +94,12 @@ for dir in .agents/skills .claude/skills; do
   done
 done
 
+# Open TODOs pass: a repository can adopt the kit first and fill its own sections later.
+for f in AGENTS.md REVIEW.md docs/GLOSSARY.md; do
+  [ -f "$f" ] || continue
+  open=$(tr -d '\r' < "$f" | awk '/^#+ /{ h = $0 } /TODO/ && h != "" && !(h in seen) { seen[h] = 1; printf "%s%s", sep, h; sep = ", " }')
+  [ -z "$open" ] || warn "$f has open TODOs under: $open"
+done
+
 [ "$status" -eq 0 ] && echo "kit-check: ok"
 exit "$status"

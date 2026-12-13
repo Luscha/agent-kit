@@ -53,6 +53,7 @@ It runs the commands in `scripts/signoff.conf` and, on green, marks the commit w
 |---|---|
 | "Review this plan hard" or "Review my changes" | `adversarial-review` |
 | "Check before you say done" | `done-check` |
+| "Fix this bug" | `fix-a-bug` |
 | "Record this decision" | `new-adr` |
 | "Write a brief for another agent" | `implementer-brief` |
 

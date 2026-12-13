@@ -34,6 +34,8 @@ TODO: what a capable newcomer would get wrong here.
 
 {{block:testing}}
 
+{{block:bugs}}
+
 {{block:autonomy}}
 
 {{block:signoff}}

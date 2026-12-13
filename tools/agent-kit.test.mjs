@@ -276,3 +276,20 @@ test('a second install on the same day keeps the first backup', () => {
     .map((f) => fs.readFileSync(path.join(path.dirname(target), f), 'utf8')).sort();
   assert.deepEqual(backups, ['edited by hand\n', 'original rules\n']);
 });
+
+test('kit-check warns about open TODO sections without failing', { skip: !hasSh && 'no sh' }, () => {
+  const repo = tempRepo();
+  init(repo, { check: 'npm test' });
+  const fresh = kitCheck(repo);
+  assert.equal(fresh.status, 0, fresh.stdout);
+  assert.match(fresh.stdout, /warning: AGENTS.md has open TODOs under: ## What this is, ## Owner, ## Layout, ## Invariants, ## Traps\n/);
+  assert.match(fresh.stdout, /warning: docs\/GLOSSARY.md has open TODOs under: # Glossary/);
+
+  for (const rel of ['AGENTS.md', 'REVIEW.md', 'docs/GLOSSARY.md']) {
+    const file = path.join(repo, rel);
+    fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace(/TODO:?/g, 'Done'));
+  }
+  const filled = kitCheck(repo);
+  assert.equal(filled.status, 0, filled.stdout);
+  assert.doesNotMatch(filled.stdout, /TODO/);
+});
