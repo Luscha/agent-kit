@@ -58,4 +58,4 @@ A local status is self-attested, and GitHub enforces a required status on a priv
 
 - `npm test` must pass. It also checks that no file here holds a personal or temporary path.
 - A policy is the same text everywhere. Change it here, then run `update` on each repository.
-- Keep each policy short: every line costs tokens in every session of every repository.
+- Keep each policy short: every line costs tokens in every session of every repository. A test caps the kit blocks of a new `AGENTS.md` at 12 KiB; `kit-check` caps a repository's own text at 6 KiB (warning) and 12 KiB (failure).

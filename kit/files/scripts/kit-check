@@ -41,9 +41,10 @@ while IFS= read -r f; do
       [ "$(tr -d '\r' < "$f" | grep -v '^[[:space:]]*$')" = "@AGENTS.md" ] ||
         fail "$f must hold only the line @AGENTS.md: put its rules in AGENTS.md" ;;
     AGENTS.md|*/AGENTS.md)
-      size=$(wc -c < "$f" | tr -d ' ')
-      if [ "$size" -gt 24576 ]; then fail "$f is $size bytes; the limit is 24576: move procedures to skills and plans to docs"
-      elif [ "$size" -gt 16384 ]; then warn "$f is $size bytes; aim for under 16384"; fi ;;
+      # Only the repository's own text counts: agent-kit caps its blocks in its own tests.
+      size=$(tr -d '\r' < "$f" | awk '/^<!-- agent-kit:begin /{ kit = 1 } !kit { print } /^<!-- agent-kit:end /{ kit = 0 }' | wc -c | tr -d ' ')
+      if [ "$size" -gt 12288 ]; then fail "$f holds $size bytes of its own text; the limit is 12288: move procedures to skills and plans to docs"
+      elif [ "$size" -gt 6144 ]; then warn "$f holds $size bytes of its own text; aim for under 6144"; fi ;;
   esac
   grep -nIE "$personal" "$f" | while IFS= read -r hit; do
     printf 'kit-check: %s:%s\n' "$f" "$hit"

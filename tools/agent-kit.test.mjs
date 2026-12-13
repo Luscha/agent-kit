@@ -319,3 +319,43 @@ test('kit-check finds a skill that differs between the two folders, but not one 
   assert.equal(result.status, 1);
   assert.match(result.stdout, /skill done-check differs between \.agents\/skills and \.claude\/skills/);
 });
+
+const ownLine = 'An own rule of this repository, written to fill the size budget.\n';
+const withOwnText = (agents, bytes) =>
+  agents.replace('## Traps\n', `## Traps\n\n${ownLine.repeat(Math.ceil(bytes / ownLine.length))}`);
+
+test('kit-check sizes only the text AGENTS.md owns, and ignores carriage returns', { skip: !hasSh && 'no sh' }, () => {
+  const repo = tempRepo();
+  init(repo, { check: 'true' });
+  const file = path.join(repo, 'AGENTS.md');
+  const fresh = fs.readFileSync(file, 'utf8');
+  const own = (text) => Buffer.byteLength(text.replace(/<!-- agent-kit:begin [a-z0-9-]+ -->[\s\S]*?<!-- agent-kit:end [a-z0-9-]+ -->\n?/g, ''));
+
+  // Under the budget with LF, so a CRLF checkout of the same file must pass too.
+  let text = withOwnText(fresh, 6000 - own(fresh));
+  assert.ok(own(text) <= 6144 && Buffer.byteLength(text) > 16384);
+  fs.writeFileSync(file, text.replace(/\n/g, '\r\n'));
+  let result = kitCheck(repo);
+  assert.equal(result.status, 0, result.stdout);
+  assert.doesNotMatch(result.stdout, /bytes/);
+
+  text = withOwnText(fresh, 6200 - own(fresh));
+  fs.writeFileSync(file, text);
+  result = kitCheck(repo);
+  assert.equal(result.status, 0, result.stdout);
+  assert.match(result.stdout, /warning: AGENTS.md holds \d+ bytes of its own text; aim for under 6144/);
+
+  fs.writeFileSync(file, withOwnText(fresh, 12400 - own(fresh)));
+  result = kitCheck(repo);
+  assert.equal(result.status, 1);
+  assert.match(result.stdout, /AGENTS.md holds \d+ bytes of its own text; the limit is 12288/);
+});
+
+test('the kit text in a new AGENTS.md stays within its budget of 12288 bytes', () => {
+  const repo = tempRepo();
+  init(repo, { check: 'true' });
+  const agents = readText(repo, 'AGENTS.md');
+  const kitText = agents.match(/<!-- agent-kit:begin [a-z0-9-]+ -->[\s\S]*?<!-- agent-kit:end [a-z0-9-]+ -->\n?/g).join('');
+  assert.ok(Buffer.byteLength(kitText) <= 12288,
+    `kit blocks are ${Buffer.byteLength(kitText)} bytes: shorten a policy before you add one`);
+});
