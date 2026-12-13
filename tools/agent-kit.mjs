@@ -331,6 +331,13 @@ export function update(repo, { force = false, options: given = {} } = {}, kit = 
 
 const expandHome = (p, home) => (p.startsWith('~/') ? path.join(home, p.slice(2)) : p);
 
+// A backup never replaces an earlier one: the first backup may be the only copy of hand-written rules.
+function backup(file, stamp) {
+  let target = `${file}.bak-${stamp}`;
+  for (let n = 2; fs.existsSync(target); n++) target = `${file}.bak-${stamp}-${n}`;
+  fs.copyFileSync(file, target);
+}
+
 export function composeGlobal(kit = KIT, platform = process.platform) {
   const config = JSON.parse(read(path.join(kit, 'personal', 'install.json')));
   const parts = [lf(read(path.join(kit, 'personal', 'AGENTS.md'))).replace(/\n+$/, '')];
@@ -351,7 +358,7 @@ export function install({ write: doWrite = false, home = os.homedir(), platform 
     const state = have === null ? 'missing' : sha(have) === sha(text) ? 'same' : 'differs';
     rows.push({ tool: target.tool, path: target.path, state });
     if (doWrite && state !== 'same') {
-      if (have !== null) fs.copyFileSync(file, `${file}.bak-${stamp}`);
+      if (have !== null) backup(file, stamp);
       write(file, text);
     }
   }

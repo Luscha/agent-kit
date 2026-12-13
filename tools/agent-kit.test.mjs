@@ -263,3 +263,16 @@ test('signoff refuses a dirty tree, an unpushed HEAD, and a check that changes t
   assert.match(result.stdout, /tracked files changed/);
   for (const s of [dirty, unpushed, mutating]) assert.equal(s.posted(), '');
 });
+
+test('a second install on the same day keeps the first backup', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-kit-home-'));
+  const target = path.join(home, '.claude', 'CLAUDE.md');
+  fs.mkdirSync(path.dirname(target));
+  fs.writeFileSync(target, 'original rules\n');
+  install({ home, platform: 'linux', write: true });
+  fs.writeFileSync(target, 'edited by hand\n');
+  install({ home, platform: 'linux', write: true });
+  const backups = fs.readdirSync(path.dirname(target)).filter((f) => f.startsWith('CLAUDE.md.bak-'))
+    .map((f) => fs.readFileSync(path.join(path.dirname(target), f), 'utf8')).sort();
+  assert.deepEqual(backups, ['edited by hand\n', 'original rules\n']);
+});
