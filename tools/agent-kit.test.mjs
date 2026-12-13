@@ -293,3 +293,17 @@ test('kit-check warns about open TODO sections without failing', { skip: !hasSh 
   assert.equal(filled.status, 0, filled.stdout);
   assert.doesNotMatch(filled.stdout, /TODO/);
 });
+
+test('a CRLF client still checks out every shell file the kit ships with LF', () => {
+  const repo = tempRepo();
+  init(repo, { check: 'true' });
+  const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8' });
+  git(repo, 'add', '-A');
+  git(repo, '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '-m', 'chore(kit): init');
+  const clone = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-kit-clone-'));
+  execFileSync('git', ['-c', 'core.autocrlf=true', 'clone', '-q', repo, clone]);
+  const shellFiles = ['.githooks/commit-msg', 'scripts/kit-check', 'scripts/signoff', 'scripts/signoff.conf'];
+  for (const rel of shellFiles) {
+    assert.doesNotMatch(fs.readFileSync(path.join(clone, rel), 'utf8'), /\r/, `${rel} was checked out with CRLF`);
+  }
+});

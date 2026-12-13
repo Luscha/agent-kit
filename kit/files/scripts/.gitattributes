@@ -1,0 +1,4 @@
+# A CRLF checkout breaks these shell files under Linux. From agent-kit.
+kit-check text eol=lf
+signoff text eol=lf
+signoff.conf text eol=lf
