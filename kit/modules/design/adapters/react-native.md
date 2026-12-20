@@ -20,6 +20,8 @@ See `## Commands` in `DESIGN.md`. The catalog needs `.storybook/` (config, a pho
 
 ## Tokens
 
+Source: `design/tokens.json`
+
 `design/tokens.json` uses the W3C DTCG format: `$value`, `$type`, dimensions as `"16px"`.
 `design/build-tokens.mjs` runs Style Dictionary with two steps: the built-in `name/kebab` transform, then a transform that turns `px` strings into numbers.
 A custom format writes `src/design/tokens.ts`: one `tokens` object with camelCase keys, `as const`.

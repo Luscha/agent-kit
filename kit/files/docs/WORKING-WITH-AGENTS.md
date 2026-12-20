@@ -42,10 +42,10 @@ In a project with `package.json`, `npm install` does it for you.
 Run the signoff on your pushed branch:
 
 ```sh
-sh scripts/signoff
+{{signoffCommand}}
 ```
 
-It runs the commands in `scripts/signoff.conf` and, on green, marks the commit with the `signoff` status on GitHub. A change merges only with that status on its last commit. After a new commit or a rebase, run it again.
+A change merges only after the signoff passes on its last commit. After a new commit or a rebase, run it again. The "Signoff" section of `AGENTS.md` says what it checks and records.
 
 ## Useful requests
 

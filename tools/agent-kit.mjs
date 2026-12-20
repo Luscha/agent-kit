@@ -7,12 +7,13 @@ import { fileURLToPath } from 'node:url';
 
 export const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MANIFEST = '.agent-kit.json';
-const DEFAULT_OPTIONS = { semanticCommits: true, humanOnlyCommits: true, ci: 'none', design: false };
+const DEFAULT_OPTIONS = { semanticCommits: true, humanOnlyCommits: true, ci: 'none', design: false, signoff: null };
 const EXECUTABLE = ['.githooks/commit-msg', 'scripts/kit-check', 'scripts/signoff', 'scripts/design-check'];
 const CORE = { templates: 'kit/templates', policies: 'policies' };
 const DESIGN_DIR = 'kit/modules/design';
 const DESIGN = { templates: `${DESIGN_DIR}/templates`, policies: `${DESIGN_DIR}/policies` };
 const WORKFLOW = '.github/workflows/agent-kit.yml';
+const KIT_SIGNOFF = ['scripts/signoff', 'scripts/signoff.conf'];
 export const CI_MODES = ['none', 'light', 'full'];
 
 const read = (p) => fs.readFileSync(p, 'utf8');
@@ -93,8 +94,23 @@ function enabled(name, options) {
   return true;
 }
 
+// A repository with its own signoff command gets none of the kit's signoff files.
+const declined = (options) => (options.signoff ? KIT_SIGNOFF : []);
+
 // Only "light" ships the kit's workflow: "none" spends no CI minutes, "full" leaves CI to the project.
-const fileEnabled = (rel, options) => rel !== WORKFLOW || options.ci === 'light';
+const fileEnabled = (rel, options) => (rel !== WORKFLOW || options.ci === 'light') && !declined(options).includes(rel);
+
+// A .gitattributes the kit ships loses the lines for the files of its folder that the repository declined.
+function withoutDeclined(rel, text, options) {
+  if (path.posix.basename(rel) !== '.gitattributes') return text;
+  const names = declined(options).filter((f) => path.posix.dirname(f) === path.posix.dirname(rel)).map((f) => path.posix.basename(f));
+  return text.split('\n').filter((line) => !names.includes(line.split(/\s+/)[0])).join('\n');
+}
+
+function blockBody(kit, name, options, src = CORE) {
+  if (src === CORE && name === 'signoff' && options.signoff) return fill(policy(kit, 'signoff-own'), { signoffCommand: options.signoff });
+  return policy(kit, name, src);
+}
 
 const shQuote = (value) => `'${String(value ?? '').replace(/'/g, "'\\''")}'`;
 const fill = (text, vars) => text.replace(/\{\{(\w+)\}\}/g, (_, k) => vars[k] ?? `{{${k}}}`);
@@ -107,14 +123,22 @@ function requireStack(kit, options) {
   if (options.design && !designStacks(kit).includes(options.design)) throw new Error(`stack takes ${designStacks(kit).join(', ')}`);
 }
 
-function templateVars(repo, { name, autonomy, check, e2e }, options) {
+function checkLine(check, options) {
   const ci = `Hosted CI: ${options.ci}.`;
+  if (options.signoff) {
+    const signoff = `\`${options.signoff}\` is the signoff before a merge.`;
+    return check ? `\`${check}\` must pass before a change is done. ${signoff} ${ci}` : `TODO: the one command that must pass before a change is done. ${signoff} ${ci}`;
+  }
+  return check
+    ? `\`${check}\` must pass before a change is done. \`scripts/signoff\` runs it on the head commit before a merge. ${ci}`
+    : `TODO: the one command that must pass before a change is done. Set it in \`scripts/signoff.conf\` too. ${ci}`;
+}
+
+function templateVars(repo, { name, autonomy, check, e2e }, options) {
   return {
     name: name ?? path.basename(path.resolve(repo)),
     autonomy,
-    checkLine: check
-      ? `\`${check}\` must pass before a change is done. \`scripts/signoff\` runs it on the head commit before a merge. ${ci}`
-      : `TODO: the one command that must pass before a change is done. Set it in \`scripts/signoff.conf\` too. ${ci}`,
+    checkLine: checkLine(check, options),
     checkConf: shQuote(check),
     e2eConf: shQuote(e2e),
     stack: options.design || '',
@@ -131,7 +155,7 @@ export function renderTemplate(kit, file, vars, options, src = CORE) {
   for (const line of lf(read(path.join(kit, src.templates, file))).split('\n')) {
     const m = line.match(/^\{\{block:([a-z0-9-]+)\}\}$/);
     if (!m) out.push(fill(line, vars));
-    else if (enabled(m[1], options)) out.push(...blockLines(m[1], policy(kit, m[1], src)));
+    else if (enabled(m[1], options)) out.push(...blockLines(m[1], blockBody(kit, m[1], options, src)));
   }
   return out.join('\n').replace(/\n{3,}/g, '\n\n');
 }
@@ -141,12 +165,14 @@ export function desired(kit, options) {
   const items = new Map();
   for (const file of ['AGENTS.md', 'REVIEW.md']) {
     for (const name of templateBlocks(kit, file)) {
-      if (enabled(name, options)) items.set(`${file}#${name}`, { file, name, body: policy(kit, name) });
+      if (enabled(name, options)) items.set(`${file}#${name}`, { file, name, body: blockBody(kit, name, options) });
     }
   }
   const files = path.join(kit, 'kit', 'files');
+  const vars = { signoffCommand: options.signoff ?? 'sh scripts/signoff' };
   for (const rel of listFiles(files)) {
-    if (rel !== 'CLAUDE.md' && fileEnabled(rel, options)) items.set(rel, { file: rel, body: read(path.join(files, rel)) });
+    if (rel === 'CLAUDE.md' || !fileEnabled(rel, options)) continue;
+    items.set(rel, { file: rel, body: withoutDeclined(rel, fill(read(path.join(files, rel)), vars), options) });
   }
   const skills = path.join(kit, 'skills');
   for (const rel of listFiles(skills)) {
@@ -199,6 +225,21 @@ function addDesignFiles(kit, repo, options, vars, report) {
     if (fs.existsSync(file)) continue;
     write(file, fill(read(path.join(scaffold, rel)), vars));
     report.changed.push(rel);
+  }
+}
+
+// Writes the core scaffold files that are missing; the repository owns them from then on.
+function addScaffold(kit, repo, options, vars, report) {
+  const scaffold = path.join(kit, 'kit', 'scaffold');
+  for (const rel of listFiles(scaffold)) {
+    const target = path.join(repo, rel);
+    const exists = fs.existsSync(target);
+    if (declined(options).includes(rel)) {
+      if (exists) report.notes.push(`${rel} belongs to this repository and nothing reads it now: delete it`);
+    } else if (!exists) {
+      write(target, fill(read(path.join(scaffold, rel)), vars));
+      report.changed.push(rel);
+    }
   }
 }
 
@@ -293,7 +334,7 @@ export function init(repo, { name, autonomy = 'A0', check: checkCommand, e2e, op
   if (fs.existsSync(review)) {
     let text = read(review);
     for (const blockName of templateBlocks(kit, 'REVIEW.md')) {
-      if (readBlock(text, blockName) === null) text = insertBlock(text, blockName, policy(kit, blockName));
+      if (readBlock(text, blockName) === null) text = insertBlock(text, blockName, blockBody(kit, blockName, options));
     }
     write(review, text);
   } else {
@@ -301,13 +342,7 @@ export function init(repo, { name, autonomy = 'A0', check: checkCommand, e2e, op
     report.changed.push('REVIEW.md');
   }
 
-  const scaffold = path.join(kit, 'kit', 'scaffold');
-  for (const rel of listFiles(scaffold)) {
-    const target = path.join(repo, rel);
-    if (fs.existsSync(target)) continue;
-    write(target, fill(read(path.join(scaffold, rel)), vars));
-    report.changed.push(rel);
-  }
+  addScaffold(kit, repo, options, vars, report);
   addDesignFiles(kit, repo, options, vars, report);
 
   const managed = {};
@@ -327,7 +362,8 @@ export function init(repo, { name, autonomy = 'A0', check: checkCommand, e2e, op
   addPrepareScript(repo, report);
   writeManifest(repo, kitVersion(kit), options, managed);
   report.changed.push(MANIFEST);
-  report.notes.push(`Mark the scripts executable in git: git add --chmod=+x ${EXECUTABLE.join(' ')}`);
+  const scripts = EXECUTABLE.filter((rel) => fs.existsSync(path.join(repo, rel)));
+  report.notes.push(`Mark the scripts executable in git: git add --chmod=+x ${scripts.join(' ')}`);
   return report;
 }
 
@@ -358,7 +394,10 @@ export function update(repo, { force = false, options: given = {} } = {}, kit = 
   const want = desired(kit, options);
   const managed = {};
   const report = { changed: [], conflicts: [], notes: [] };
-  addDesignFiles(kit, repo, options, templateVars(repo, {}, options), report);
+  const vars = templateVars(repo, {}, options);
+  if (options.signoff !== (manifest.options.signoff ?? null)) report.notes.push('The signoff command changed: name it in the Check section of AGENTS.md');
+  addScaffold(kit, repo, options, vars, report);
+  addDesignFiles(kit, repo, options, vars, report);
   const keys = new Set([...Object.keys(manifest.managed), ...want.keys()]);
 
   for (const key of keys) {
@@ -451,12 +490,12 @@ function parseArgs(argv) {
   const args = { _: [] };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
-    if (a === '--force' || a === '--write') args[a.slice(2)] = true;
+    if (a === '--force' || a === '--write' || a === '--kit-signoff') args[a.slice(2)] = true;
     else if (a === '--no-semantic-commits') args.semanticCommits = false;
     else if (a === '--semantic-commits') args.semanticCommits = true;
     else if (a === '--no-human-only-commits') args.humanOnlyCommits = false;
     else if (a === '--human-only-commits') args.humanOnlyCommits = true;
-    else if (['--name', '--autonomy', '--ci', '--check', '--e2e', '--with', '--without', '--stack'].includes(a)) args[a.slice(2)] = argv[++i];
+    else if (['--name', '--autonomy', '--ci', '--check', '--e2e', '--with', '--without', '--stack', '--signoff'].includes(a)) args[a.slice(2)] = argv[++i];
     else args._.push(a);
   }
   return args;
@@ -472,10 +511,10 @@ function printReport(report) {
 const USAGE = `agent-kit ${kitVersion()}
   init <repo> [--name N] [--autonomy A0|A1|A2|A3] [--check CMD] [--e2e CMD] [--ci none|light|full]
               [--no-semantic-commits] [--no-human-only-commits]
-              [--with design --stack STACK]
+              [--with design --stack STACK] [--signoff CMD]
   check <repo>
   update <repo> [--force] [--ci none|light|full] [--[no-]semantic-commits] [--[no-]human-only-commits]
-                [--with design --stack STACK | --without design]
+                [--with design --stack STACK | --without design] [--signoff CMD | --kit-signoff]
   install [--write]      compare (or write) your global instruction files and skills`;
 
 function main(argv) {
@@ -493,6 +532,9 @@ function main(argv) {
   if (args.stack && !args.with) throw new Error('--stack needs --with design');
   if (args.with) options.design = args.stack;
   if (args.without) options.design = false;
+  if (args.signoff && args['kit-signoff']) throw new Error('--signoff and --kit-signoff exclude each other');
+  if (args.signoff) options.signoff = args.signoff;
+  if (args['kit-signoff']) options.signoff = null;
   if (args.autonomy && !/^A[0-3]$/.test(args.autonomy)) throw new Error('--autonomy takes A0, A1, A2 or A3');
 
   if (command === 'init' && repo) {

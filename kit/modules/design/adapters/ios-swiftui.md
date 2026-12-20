@@ -8,6 +8,8 @@ Not set up yet.
 
 ## Tokens
 
+Source: `design/tokens.json`
+
 Swift
 
 ## Components and display parts

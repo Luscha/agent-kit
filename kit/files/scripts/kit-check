@@ -27,12 +27,25 @@ block() {
     $0 == b { inside = 1 }'
 }
 
+# With the design module on, the notes and research in design/ are shared text too.
+design=; [ -f scripts/design-check ] && design='design/*'
 files=$(git ls-files -co --exclude-standard -- '*AGENTS.md' '*CLAUDE.md' 'REVIEW.md' \
-  '.agents/*' '.claude/*' 'docs/adr/*' 'docs/GLOSSARY.md' 'docs/WORKING-WITH-AGENTS.md' 2>/dev/null)
+  '.agents/*' '.claude/*' 'docs/adr/*' 'docs/GLOSSARY.md' 'docs/WORKING-WITH-AGENTS.md' ${design:+"$design"} 2>/dev/null)
 
 [ -f AGENTS.md ] || fail "AGENTS.md is missing"
 
-personal='/Users/[A-Za-z0-9._-]+/|[A-Za-z]:[\\/]Users[\\/][A-Za-z0-9._-]+|/home/[A-Za-z0-9._-]+/|/private/tmp/|[\\/]scratchpad[\\/]'
+# CI clones run no commits, so only a person's clone needs the hooks.
+if [ -d .githooks ] && [ -z "${CI:-}" ] && [ "$(git config core.hooksPath)" != .githooks ]; then
+  warn "commit checks are off in this clone: run git config core.hooksPath .githooks"
+fi
+
+# A macOS or Windows home is personal whoever runs the check; a Linux home is personal only when it is the
+# runner's own, because docs name Linux users' homes as examples of the product's machines.
+ere() { printf '%s' "$1" | sed 's/[][\\.*^$+?(){}|]/\\&/g'; }
+personal='/Users/[A-Za-z0-9._-]+/|[A-Za-z]:[\\/]+Users[\\/]+[A-Za-z0-9._-]+|/private/tmp/|[\\/]scratchpad[\\/]'
+user=${USER:-${USERNAME:-$(id -un 2>/dev/null)}}
+[ -n "$user" ] && personal="$personal|/home/$(ere "$user")([^A-Za-z0-9._-]|\$)"
+case ${HOME:-/} in /) ;; *) personal="$personal|$(ere "${HOME%/}")([^A-Za-z0-9._-]|\$)" ;; esac
 
 while IFS= read -r f; do
   [ -n "$f" ] && [ -f "$f" ] || continue
@@ -43,13 +56,12 @@ while IFS= read -r f; do
     AGENTS.md|*/AGENTS.md)
       # Only the repository's own text counts: agent-kit caps its blocks in its own tests.
       size=$(tr -d '\r' < "$f" | awk '/^<!-- agent-kit:begin /{ kit = 1 } !kit { print } /^<!-- agent-kit:end /{ kit = 0 }' | wc -c | tr -d ' ')
-      if [ "$size" -gt 12288 ]; then fail "$f holds $size bytes of its own text; the limit is 12288: move procedures to skills and plans to docs"
-      elif [ "$size" -gt 6144 ]; then warn "$f holds $size bytes of its own text; aim for under 6144"; fi ;;
+      [ "$size" -le 12288 ] || fail "$f holds $size bytes of its own text; the limit is 12288: move procedures to skills and plans to docs" ;;
   esac
-  grep -nIE "$personal" "$f" | while IFS= read -r hit; do
+  grep -niIE "$personal" "$f" | while IFS= read -r hit; do
     printf 'kit-check: %s:%s\n' "$f" "$hit"
   done
-  grep -qIE "$personal" "$f" && fail "$f holds a personal or temporary path (lines above): use a repository-relative path"
+  grep -qiIE "$personal" "$f" && fail "$f holds a personal or temporary path (lines above): use a repository-relative path"
   if grep -q 'agent-kit:begin' "$f"; then
     bad=$(tr -d '\r' < "$f" | awk '
       /^<!-- agent-kit:begin [a-z0-9-]+ -->$/ { if (open != "") bad = bad " nested:" $3; open = $3; next }
@@ -101,9 +113,11 @@ for dir in .agents/skills .claude/skills; do
 done
 
 # Open TODOs pass: a repository can adopt the kit first and fill its own sections later.
+# A placeholder starts a line, a list item or a table cell; the word inside a sentence is not one.
 for f in AGENTS.md REVIEW.md docs/GLOSSARY.md; do
   [ -f "$f" ] || continue
-  open=$(tr -d '\r' < "$f" | awk '/^#+ /{ h = $0 } /TODO/ && h != "" && !(h in seen) { seen[h] = 1; printf "%s%s", sep, h; sep = ", " }')
+  open=$(tr -d '\r' < "$f" | awk '/^#+ /{ h = $0 }
+    /(^|[|])[ \t]*([-*+][ \t]+|[0-9]+[.][ \t]+)?TODO([:(]|[ \t]*([|]|$))/ && h != "" && !(h in seen) { seen[h] = 1; printf "%s%s", sep, h; sep = ", " }')
   [ -z "$open" ] || warn "$f has open TODOs under: $open"
 done
 

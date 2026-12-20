@@ -6,10 +6,10 @@ Shared rules, skills and checks for coding agents. One source of text, copied in
 
 | Folder | What it holds |
 |---|---|
-| `policies/` | The shared text, one file per block: quality bar, challenge, tests, autonomy, decisions, delegation, writing, comments, commits, instruction files, review bar. |
+| `policies/` | The shared text, one file per block: quality bar, challenge, tests, autonomy, signoff, decisions, delegation, writing, comments, commits, instruction files, review bar. `signoff-own.md` is the signoff block of a repository with its own signoff command. |
 | `kit/templates/` | `AGENTS.md` and `REVIEW.md` for a new repository. `{{block:name}}` lines become marked blocks. |
 | `kit/files/` | Files the kit owns in a repository: `CLAUDE.md`, the commit hook, `scripts/kit-check`, the CI workflow, the ADR template, the guide for people. |
-| `kit/scaffold/` | Files created once and then owned by the repository: the glossary and the ADR index. |
+| `kit/scaffold/` | Files created once and then owned by the repository: the glossary, the ADR index and `scripts/signoff.conf`. `update` creates a missing one again. |
 | `kit/modules/` | Optional modules. `design/` holds the design module: template, policies, adapter pages, scaffold, check script and five skills. |
 | `skills/` | Skills in the Agent Skills format, copied to `.agents/skills/` and `.claude/skills/` of each repository and to your personal skill folders. |
 | `personal/` | Your own layer: global rules, Windows notes, the `promote-memory` skill, and `install.json` (which policies and which tool paths). |
@@ -31,10 +31,11 @@ Everything outside the markers belongs to the repository. `.agent-kit.json` reco
 
 ```sh
 node tools/agent-kit.mjs init <repo> [--name N] [--autonomy A0|A1|A2|A3] [--check CMD] [--e2e CMD] [--ci none|light|full]
-                         [--no-semantic-commits] [--no-human-only-commits] [--with design --stack STACK]
+                         [--no-semantic-commits] [--no-human-only-commits] [--with design --stack STACK] [--signoff CMD]
 node tools/agent-kit.mjs check <repo>     # drift: edited here, changed in the kit, new in the kit
 node tools/agent-kit.mjs update <repo>    # replace untouched managed text; report the edited text as a conflict
-                                          # also takes --with design --stack STACK, or --without design
+                                          # also takes --with design --stack STACK, or --without design,
+                                          # and --signoff CMD, or --kit-signoff
 node tools/agent-kit.mjs install          # compare your global files and skills with the kit; --write applies
 ```
 
@@ -76,10 +77,19 @@ Hosted CI minutes are limited on private repositories, so the default gate runs 
 | `light` | `kit-check` and commit messages on pull requests, with older runs cancelled. About 1 billed minute per push to a PR. |
 | `full` | None from the kit: the project runs its own CI. |
 
+A repository with its own signoff names it with `--signoff <command>`, on `init` or `update`. The kit then ships no `scripts/signoff` and no `scripts/signoff.conf`, and `scripts/.gitattributes` has no lines for them. The signoff block of `AGENTS.md` and `docs/WORKING-WITH-AGENTS.md` name the command. `.agent-kit.json` records it as `options.signoff`. `update --kit-signoff` returns to the kit's signoff; `update` does not delete a `scripts/signoff.conf` that the repository still has, and says so.
+
 A local status is self-attested, and GitHub enforces a required status on a private repository only on paid plans. The reviewer checks that `signoff` is on the head commit before a merge.
 
 ## Rules for this repository
 
 - `npm test` must pass. It also checks that no file here holds a personal or temporary path.
 - A policy is the same text everywhere. Change it here, then run `update` on each repository.
-- Keep each policy short: every line costs tokens in every session of every repository. A test caps the kit blocks of a new `AGENTS.md` at 12 KiB; `kit-check` caps a repository's own text at 6 KiB (warning) and 12 KiB (failure).
+- Keep each policy short: every line costs tokens in every session of every repository. A test caps the kit blocks of a new `AGENTS.md` at 12 KiB; `kit-check` fails when a repository's own text is over 12 KiB. It does not warn below the cap: a warning that comes on every run of a passing repository teaches people to skip the output.
+
+## What kit-check checks
+
+- `CLAUDE.md` holds only `@AGENTS.md`, and the own text of `AGENTS.md` is 12 KiB or less.
+- No shared file holds a personal or temporary path. A personal path is one of the person who runs the check: their home folder, or a user folder with their user name. Another user's path, such as an example in an ADR, passes. With the design module, the check also reads `design/`.
+- The managed blocks and files have the hashes in `.agent-kit.json`, and the two skill folders hold the same skills.
+- Warnings, which do not fail: a TODO placeholder (a line, list item or table cell that starts with `TODO`), and a clone whose `core.hooksPath` is not `.githooks`. CI gets no hooks warning.

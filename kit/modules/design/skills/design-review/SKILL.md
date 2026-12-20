@@ -9,7 +9,7 @@ This is the most expensive step in tokens. Run it once per stage end.
 
 1. Read `design/status.md`. Name the stage that you review. Stop when it is not `in progress` or `awaiting approval`.
 2. Render what the stage produced at the viewports of `design/brief.md`: the mockup directions, the catalog entries or the flow stories. Save the images in a folder that you name in the review.
-3. Collect the target: Figma frames if there are any, else the approved stories and the images in `design/references/`. Add `design/brief.md`, `design/tokens.json` and the journey file.
+3. Collect the target: Figma frames if there are any, else the approved stories and the images in `design/references/`. Add `design/brief.md`, the journey file and the tokens source: the `Source:` line under `## Tokens` in `docs/design/adapter.md` names it.
 4. Give images, target, brief, tokens and journey to a different model than the one that built the work.
    - Claude Code: a subagent on another model.
    - Codex: `codex exec`, with the images attached.

@@ -28,8 +28,15 @@ function tempKit() {
 
 const readText = (repo, rel) => fs.readFileSync(path.join(repo, rel), 'utf8');
 
-function kitCheck(repo) {
-  return spawnSync('sh', ['scripts/kit-check'], { cwd: repo, encoding: 'utf8' });
+function kitCheck(repo, env = {}) {
+  return spawnSync('sh', ['scripts/kit-check'], { cwd: repo, encoding: 'utf8', env: { ...process.env, ...env } });
+}
+
+// A person who runs kit-check: their user name and their home folder as sh sees it.
+function person(user) {
+  const env = { USER: user, USERNAME: user, HOME: fs.mkdtempSync(path.join(os.tmpdir(), `agent-kit-home-${user}-`)) };
+  const home = spawnSync('sh', ['-c', 'printf %s "$HOME"'], { encoding: 'utf8', env: { ...process.env, ...env } }).stdout;
+  return { env, home };
 }
 
 function commitMsg(repo, message) {
@@ -137,7 +144,7 @@ test('kit-check refuses personal paths and a CLAUDE.md with rules', { skip: !has
   fs.writeFileSync(agents, readText(repo, 'AGENTS.md').replace('TODO: one line per top-level folder that an agent must know.',
     'Run C:\\Users\\someone\\tools\\x.ps1 first.'));
   fs.writeFileSync(path.join(repo, 'CLAUDE.md'), '@AGENTS.md\nAlso be careful.\n');
-  const result = kitCheck(repo);
+  const result = kitCheck(repo, person('someone').env);
   assert.equal(result.status, 1);
   assert.match(result.stdout, /AGENTS.md holds a personal or temporary path/);
   assert.match(result.stdout, /CLAUDE.md must hold only the line @AGENTS.md/);
@@ -339,11 +346,12 @@ test('kit-check sizes only the text AGENTS.md owns, and ignores carriage returns
   assert.equal(result.status, 0, result.stdout);
   assert.doesNotMatch(result.stdout, /bytes/);
 
-  text = withOwnText(fresh, 6200 - own(fresh));
+  // Under the cap is silent: a warning on every run of a passing repository trains people to skip the output.
+  text = withOwnText(fresh, 12000 - own(fresh));
   fs.writeFileSync(file, text);
   result = kitCheck(repo);
   assert.equal(result.status, 0, result.stdout);
-  assert.match(result.stdout, /warning: AGENTS.md holds \d+ bytes of its own text; aim for under 6144/);
+  assert.doesNotMatch(result.stdout, /bytes/);
 
   fs.writeFileSync(file, withOwnText(fresh, 12400 - own(fresh)));
   result = kitCheck(repo);
@@ -442,7 +450,7 @@ test('every design skill reads the gate first and names its stage', () => {
 });
 
 test('every adapter page has the sections the design-system skill fills', () => {
-  const sections = ['## Tools', '## Tokens', '## Components and display parts', '## Catalog', '## Images for review', '## Token lint'];
+  const sections = ['## Tools', '## Tokens\n\nSource: `design/tokens.json`', '## Tokens', '## Components and display parts', '## Catalog', '## Images for review', '## Token lint'];
   assert.deepEqual(designStacks(), ['android-compose', 'ios-swiftui', 'react', 'react-native', 'vue', 'web-components']);
   for (const stack of designStacks()) {
     const text = fs.readFileSync(path.join(KIT, `kit/modules/design/adapters/${stack}.md`), 'utf8');
@@ -478,4 +486,113 @@ test('without the module, a design folder adds no rule to kit-check', { skip: !h
   fs.writeFileSync(path.join(repo, 'design/references/a.webp'), 'x');
   const out = kitCheck(repo);
   assert.equal(out.status, 0, out.stdout);
+});
+
+test('kit-check flags the paths of the person who runs it, not every user path', { skip: !hasSh && 'no sh' }, () => {
+  const repo = tempRepo();
+  init(repo, { check: 'true' });
+  const { env, home } = person('kitter');
+  const adr = path.join(repo, 'docs/adr/0001-runner-folders.md');
+  fs.writeFileSync(adr, '# 0001. Runner folders\n\nThe runner works in /home/cybuild/r2.\n');
+  const other = kitCheck(repo, env);
+  assert.equal(other.status, 0, other.stdout);
+
+  for (const own of [`${home}/x`, '/home/kitter/x', 'C:\\Users\\kitter\\x', 'C:/Users/Kitter/x', 'C:\\Users\\cybuild\\r2', '/Users/cybuild/r2']) {
+    fs.writeFileSync(adr, `# 0001. Runner folders\n\nRun ${own} first.\n`);
+    const result = kitCheck(repo, env);
+    assert.equal(result.status, 1, own);
+    assert.match(result.stdout, /docs\/adr\/0001-runner-folders.md holds a personal or temporary path/, own);
+  }
+});
+
+test('kit-check scans design/ for personal paths only with the design module', { skip: !hasSh && 'no sh' }, () => {
+  const { env, home } = person('kitter');
+  const repo = designRepo();
+  fs.mkdirSync(path.join(repo, 'design/research'));
+  fs.writeFileSync(path.join(repo, 'design/research/notes.md'), `Screenshots are in ${home}/shots.\n`);
+  const result = kitCheck(repo, env);
+  assert.equal(result.status, 1);
+  assert.match(result.stdout, /design\/research\/notes.md holds a personal or temporary path/);
+
+  update(repo, { options: { design: false } });
+  const without = kitCheck(repo, env);
+  assert.equal(without.status, 0, without.stdout);
+});
+
+test('kit-check warns when the commit checks are off in a clone, but not in CI', { skip: !hasSh && 'no sh' }, () => {
+  const repo = tempRepo();
+  init(repo, { check: 'true' });
+  const warning = /warning: commit checks are off in this clone/;
+  const off = kitCheck(repo, { CI: '' });
+  assert.equal(off.status, 0, off.stdout);
+  assert.match(off.stdout, warning);
+  assert.doesNotMatch(kitCheck(repo, { CI: 'true' }).stdout, warning);
+  execFileSync('git', ['config', 'core.hooksPath', '.githooks'], { cwd: repo });
+  assert.doesNotMatch(kitCheck(repo, { CI: '' }).stdout, warning);
+});
+
+test('kit-check counts a TODO placeholder, not the word inside a rule', { skip: !hasSh && 'no sh' }, () => {
+  const repo = tempRepo();
+  init(repo, { check: 'true' });
+  const file = path.join(repo, 'AGENTS.md');
+  const text = readText(repo, 'AGENTS.md').replace(/^TODO:.*$/gm, 'Filled.');
+  fs.writeFileSync(file, text.replace('## Traps\n', '## Traps\n\n- No `TODO` without a plan task.\n'));
+  assert.doesNotMatch(kitCheck(repo).stdout, /AGENTS.md has open TODOs/);
+  for (const placeholder of ['TODO: fill this.', '- TODO(owner): fill this.', '| TODO | x |']) {
+    fs.writeFileSync(file, text.replace('## Traps\n', `## Traps\n\n${placeholder}\n`));
+    assert.match(kitCheck(repo).stdout, /AGENTS.md has open TODOs under: ## Traps\n/, placeholder);
+  }
+});
+
+test('--signoff names the repository\'s own command and ships none of the kit\'s signoff files', { skip: !hasSh && 'no sh' }, () => {
+  const repo = tempRepo();
+  init(repo, { check: 'make test', options: { signoff: 'make signoff' } });
+  for (const rel of ['scripts/signoff', 'scripts/signoff.conf']) assert.ok(!fs.existsSync(path.join(repo, rel)), rel);
+  assert.doesNotMatch(readText(repo, 'scripts/.gitattributes'), /^signoff/m);
+  assert.match(readText(repo, 'scripts/.gitattributes'), /^kit-check text eol=lf$/m);
+  const agents = readText(repo, 'AGENTS.md');
+  assert.match(readBlock(agents, 'signoff'), /`make signoff` is this repository's signoff/);
+  assert.doesNotMatch(agents, /scripts\/signoff/);
+  assert.match(readText(repo, 'docs/WORKING-WITH-AGENTS.md'), /```sh\nmake signoff\n```/);
+  assert.equal(JSON.parse(readText(repo, '.agent-kit.json')).options.signoff, 'make signoff');
+  assert.deepEqual(check(repo), { problems: [], updates: [] });
+  const out = kitCheck(repo);
+  assert.equal(out.status, 0, out.stdout);
+});
+
+test('update switches between the kit\'s signoff and the repository\'s own', { skip: !hasSh && 'no sh' }, () => {
+  const repo = tempRepo();
+  init(repo, { check: 'true' });
+  const own = update(repo, { options: { signoff: 'make signoff' } });
+  assert.ok(!fs.existsSync(path.join(repo, 'scripts/signoff')));
+  assert.ok(own.notes.some((n) => n.startsWith('scripts/signoff.conf belongs to this repository')));
+  assert.match(readText(repo, 'docs/WORKING-WITH-AGENTS.md'), /```sh\nmake signoff\n```/);
+  assert.deepEqual(check(repo), { problems: [], updates: [] });
+  assert.equal(kitCheck(repo).status, 0);
+
+  fs.rmSync(path.join(repo, 'scripts/signoff.conf'));
+  update(repo, { options: { signoff: null } });
+  for (const rel of ['scripts/signoff', 'scripts/signoff.conf']) assert.ok(fs.existsSync(path.join(repo, rel)), rel);
+  assert.match(readText(repo, 'scripts/.gitattributes'), /^signoff text eol=lf$/m);
+  assert.match(readBlock(readText(repo, 'AGENTS.md'), 'signoff'), /`scripts\/signoff` runs the commands/);
+  assert.deepEqual(check(repo), { problems: [], updates: [] });
+  assert.equal(kitCheck(repo).status, 0);
+});
+
+test('new-adr takes the number format and the fate of a replaced ADR from the index', () => {
+  const skill = fs.readFileSync(path.join(KIT, 'skills/new-adr/SKILL.md'), 'utf8');
+  assert.match(skill, /Read the index, `docs\/adr\/README.md`\. It gives the digit count of a number and what happens to a replaced ADR\./);
+  assert.doesNotMatch(skill, /plus one, four digits/);
+  const index = fs.readFileSync(path.join(KIT, 'kit/scaffold/docs/adr/README.md'), 'utf8');
+  assert.match(index, /Numbers have four digits\./);
+  assert.match(index, /A replaced ADR keeps its file\./);
+});
+
+test('the design skills read the tokens source from the adapter page', () => {
+  const dir = path.join(KIT, 'kit/modules/design/skills');
+  for (const name of ['design-system', 'design-review']) {
+    const text = fs.readFileSync(path.join(dir, name, 'SKILL.md'), 'utf8');
+    assert.match(text, /the `Source:` line under `## Tokens` in `docs\/design\/adapter.md`/, name);
+  }
+  assert.doesNotMatch(fs.readFileSync(path.join(dir, 'design-review/SKILL.md'), 'utf8'), /design\/tokens\.json/);
 });
