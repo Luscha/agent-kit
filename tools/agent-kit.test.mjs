@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { check, composeGlobal, init, install, KIT, readBlock, update } from './agent-kit.mjs';
+import { check, composeGlobal, designStacks, init, install, KIT, readBlock, update } from './agent-kit.mjs';
 
 const hasSh = spawnSync('sh', ['-c', 'exit 0']).status === 0;
 
@@ -296,13 +296,13 @@ test('kit-check warns about open TODO sections without failing', { skip: !hasSh 
 
 test('a CRLF client still checks out every shell file the kit ships with LF', () => {
   const repo = tempRepo();
-  init(repo, { check: 'true' });
+  init(repo, { check: 'true', options: { design: 'react-native' } });
   const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8' });
   git(repo, 'add', '-A');
   git(repo, '-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '-m', 'chore(kit): init');
   const clone = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-kit-clone-'));
   execFileSync('git', ['-c', 'core.autocrlf=true', 'clone', '-q', repo, clone]);
-  const shellFiles = ['.githooks/commit-msg', 'scripts/kit-check', 'scripts/signoff', 'scripts/signoff.conf'];
+  const shellFiles = ['.githooks/commit-msg', 'scripts/kit-check', 'scripts/signoff', 'scripts/signoff.conf', 'scripts/design-check'];
   for (const rel of shellFiles) {
     assert.doesNotMatch(fs.readFileSync(path.join(clone, rel), 'utf8'), /\r/, `${rel} was checked out with CRLF`);
   }
@@ -358,4 +358,124 @@ test('the kit text in a new AGENTS.md stays within its budget of 12288 bytes', (
   const kitText = agents.match(/<!-- agent-kit:begin [a-z0-9-]+ -->[\s\S]*?<!-- agent-kit:end [a-z0-9-]+ -->\n?/g).join('');
   assert.ok(Buffer.byteLength(kitText) <= 12288,
     `kit blocks are ${Buffer.byteLength(kitText)} bytes: shorten a policy before you add one`);
+
+  const withDesign = tempRepo();
+  init(withDesign, { check: 'true', options: { design: 'react-native' } });
+  const designText = readText(withDesign, 'AGENTS.md').match(/<!-- agent-kit:begin [a-z0-9-]+ -->[\s\S]*?<!-- agent-kit:end [a-z0-9-]+ -->\n?/g).join('');
+  assert.ok(Buffer.byteLength(designText) <= 12288, `kit blocks with the design module are ${Buffer.byteLength(designText)} bytes`);
+});
+
+test('init without the design module gives the same repository as before', () => {
+  const repo = tempRepo(); init(repo, { check: 'true' });
+  assert.ok(!fs.existsSync(path.join(repo, 'DESIGN.md')));
+  assert.ok(!fs.existsSync(path.join(repo, 'design')));
+  assert.equal(readBlock(readText(repo, 'AGENTS.md'), 'design'), null);
+  assert.ok(!fs.existsSync(path.join(repo, '.agents/skills/design-ux')));
+});
+
+test('init --with design installs the module, and check and kit-check pass', { skip: !hasSh && 'no sh' }, () => {
+  const repo = tempRepo(); init(repo, { check: 'true', options: { design: 'react-native' } });
+  assert.notEqual(readBlock(readText(repo, 'AGENTS.md'), 'design'), null);
+  assert.notEqual(readBlock(readText(repo, 'DESIGN.md'), 'design-method'), null);
+  assert.match(readText(repo, 'DESIGN.md'), /## Stack\n\nreact-native/);
+  for (const rel of ['docs/design/adapter.md', 'design/status.md', 'design/brief.md', 'design/references/README.md',
+    'design/journeys/README.md', ...['design-references', 'design-mockup', 'design-system', 'design-ux', 'design-review']
+      .flatMap((s) => [`.agents/skills/${s}/SKILL.md`, `.claude/skills/${s}/SKILL.md`])]) {
+    assert.ok(fs.existsSync(path.join(repo, rel)), rel);
+  }
+  assert.deepEqual(check(repo), { problems: [], updates: [] });
+  const out = kitCheck(repo);
+  assert.equal(out.status, 0, out.stdout);
+});
+
+test('init refuses an unknown stack', () => {
+  assert.throws(() => init(tempRepo(), { options: { design: 'flutter' } }), /stack takes .*react-native/);
+});
+
+test('update --with design keeps a DESIGN.md and design files the repository already has', () => {
+  const repo = tempRepo(); init(repo);
+  fs.mkdirSync(path.join(repo, 'design'), { recursive: true });
+  fs.writeFileSync(path.join(repo, 'DESIGN.md'), '# Design\n\nOur own notes.\n');
+  fs.writeFileSync(path.join(repo, 'design/brief.md'), 'Our brief.\n');
+  update(repo, { options: { design: 'react-native' } });
+  assert.match(readText(repo, 'DESIGN.md'), /Our own notes\./);
+  assert.notEqual(readBlock(readText(repo, 'DESIGN.md'), 'design-method'), null);
+  assert.equal(readText(repo, 'design/brief.md'), 'Our brief.\n');
+  assert.deepEqual(check(repo), { problems: [], updates: [] });
+});
+
+test('update --without design removes what the kit owns and keeps what the repository owns', () => {
+  const repo = tempRepo(); init(repo, { options: { design: 'react-native' } });
+  update(repo, { options: { design: false } });
+  assert.equal(readBlock(readText(repo, 'AGENTS.md'), 'design'), null);
+  assert.equal(readBlock(readText(repo, 'DESIGN.md'), 'design-method'), null);
+  assert.match(readText(repo, 'DESIGN.md'), /## Commands/);
+  assert.ok(!fs.existsSync(path.join(repo, '.claude/skills/design-ux')));
+  assert.ok(fs.existsSync(path.join(repo, 'docs/design/adapter.md')));
+  assert.ok(fs.existsSync(path.join(repo, 'design/status.md')));
+  assert.deepEqual(check(repo), { problems: [], updates: [] });
+});
+
+test('the adapter page belongs to the repository: filling it breaks no check, and update keeps it', { skip: !hasSh && 'no sh' }, () => {
+  const kit = tempKit();
+  const repo = tempRepo(); init(repo, { check: 'true', options: { design: 'react-native' } }, kit);
+  const filled = '# React Native\n\nStatus: filled from the setup that worked.\n';
+  fs.writeFileSync(path.join(repo, 'docs/design/adapter.md'), filled);
+  fs.appendFileSync(path.join(kit, 'kit/modules/design/adapters/react-native.md'), 'A kit change.\n');
+  assert.deepEqual(check(repo, kit).problems, []);
+  update(repo, {}, kit);
+  assert.equal(readText(repo, 'docs/design/adapter.md'), filled);
+  const out = kitCheck(repo);
+  assert.equal(out.status, 0, out.stdout);
+});
+
+test('every design skill reads the gate first and names its stage', () => {
+  const dir = path.join(KIT, 'kit/modules/design/skills');
+  const stage = { 'design-references': /stage 1/i, 'design-mockup': /stage 2/i, 'design-system': /stage 3/i,
+    'design-ux': /stage 4/i, 'design-review': /stage 5/i };
+  for (const [name, re] of Object.entries(stage)) {
+    const text = fs.readFileSync(path.join(dir, name, 'SKILL.md'), 'utf8');
+    assert.match(text, new RegExp(`^---\\nname: ${name}\\ndescription: .+\\n---\\n`), name);
+    assert.match(text, re, name);
+    assert.match(text, /design\/status\.md/, `${name} must read the gate`);
+  }
+});
+
+test('every adapter page has the sections the design-system skill fills', () => {
+  const sections = ['## Tools', '## Tokens', '## Components and display parts', '## Catalog', '## Images for review', '## Token lint'];
+  assert.deepEqual(designStacks(), ['android-compose', 'ios-swiftui', 'react', 'react-native', 'vue', 'web-components']);
+  for (const stack of designStacks()) {
+    const text = fs.readFileSync(path.join(KIT, `kit/modules/design/adapters/${stack}.md`), 'utf8');
+    for (const s of sections) assert.ok(text.includes(`${s}\n`), `${stack}: ${s}`);
+  }
+});
+
+const row = (...cells) => `| ${cells.join(' | ')} |\n`;
+const designRepo = () => { const r = tempRepo(); init(r, { check: 'true', options: { design: 'react-native' } }); return r; };
+
+test('design-check matches reference images and README rows, with CRLF and odd names', { skip: !hasSh && 'no sh' }, () => {
+  const repo = designRepo();
+  const refs = path.join(repo, 'design/references');
+  fs.writeFileSync(path.join(refs, 'Home screen.PNG'), 'x');
+  fs.writeFileSync(path.join(refs, 'b.jpg'), 'x');
+  fs.writeFileSync(path.join(refs, 'a.webp'), 'x');
+  const readme = path.join(refs, 'README.md');
+  fs.writeFileSync(readme, (fs.readFileSync(readme, 'utf8')
+    + row('`Home screen.PNG`', 'bear.inc', '2026-12-13', 'Large serif headings', 'Stock photos')
+    + row('gone.png', 'x', '2026-12-13', 'Card rhythm', '-')
+    + row('b.jpg', 'x', '2026-12-13', ' ', '-')).replace(/\n/g, '\r\n'));
+  const out = kitCheck(repo);
+  assert.equal(out.status, 1);
+  assert.match(out.stdout, /README.md names gone.png, which does not exist/);
+  assert.match(out.stdout, /row b.jpg has no take/);
+  assert.match(out.stdout, /design\/references\/a.webp has no row/);
+  assert.doesNotMatch(out.stdout, /Home screen.PNG has no row/);
+});
+
+test('without the module, a design folder adds no rule to kit-check', { skip: !hasSh && 'no sh' }, () => {
+  const repo = designRepo();
+  update(repo, { options: { design: false } });
+  fs.writeFileSync(path.join(repo, 'design/references/a.webp'), 'x');
+  const out = kitCheck(repo);
+  assert.equal(out.status, 0, out.stdout);
 });

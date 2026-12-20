@@ -7,8 +7,11 @@ import { fileURLToPath } from 'node:url';
 
 export const KIT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MANIFEST = '.agent-kit.json';
-const DEFAULT_OPTIONS = { semanticCommits: true, humanOnlyCommits: true, ci: 'none' };
-const EXECUTABLE = ['.githooks/commit-msg', 'scripts/kit-check', 'scripts/signoff'];
+const DEFAULT_OPTIONS = { semanticCommits: true, humanOnlyCommits: true, ci: 'none', design: false };
+const EXECUTABLE = ['.githooks/commit-msg', 'scripts/kit-check', 'scripts/signoff', 'scripts/design-check'];
+const CORE = { templates: 'kit/templates', policies: 'policies' };
+const DESIGN_DIR = 'kit/modules/design';
+const DESIGN = { templates: `${DESIGN_DIR}/templates`, policies: `${DESIGN_DIR}/policies` };
 const WORKFLOW = '.github/workflows/agent-kit.yml';
 export const CI_MODES = ['none', 'light', 'full'];
 
@@ -38,8 +41,8 @@ export function kitVersion(kit = KIT) {
   return JSON.parse(read(path.join(kit, 'package.json'))).version;
 }
 
-function policy(kit, name) {
-  return `${lf(read(path.join(kit, 'policies', `${name}.md`))).replace(/\n+$/, '')}\n`;
+function policy(kit, name, src = CORE) {
+  return `${lf(read(path.join(kit, src.policies, `${name}.md`))).replace(/\n+$/, '')}\n`;
 }
 
 // Lines strictly between the markers, each ending in "\n"; null when the block is absent.
@@ -96,6 +99,14 @@ const fileEnabled = (rel, options) => rel !== WORKFLOW || options.ci === 'light'
 const shQuote = (value) => `'${String(value ?? '').replace(/'/g, "'\\''")}'`;
 const fill = (text, vars) => text.replace(/\{\{(\w+)\}\}/g, (_, k) => vars[k] ?? `{{${k}}}`);
 
+export function designStacks(kit = KIT) {
+  return listFiles(path.join(kit, DESIGN_DIR, 'adapters')).map((f) => f.replace(/\.md$/, '')).sort();
+}
+
+function requireStack(kit, options) {
+  if (options.design && !designStacks(kit).includes(options.design)) throw new Error(`stack takes ${designStacks(kit).join(', ')}`);
+}
+
 function templateVars(repo, { name, autonomy, check, e2e }, options) {
   const ci = `Hosted CI: ${options.ci}.`;
   return {
@@ -106,20 +117,21 @@ function templateVars(repo, { name, autonomy, check, e2e }, options) {
       : `TODO: the one command that must pass before a change is done. Set it in \`scripts/signoff.conf\` too. ${ci}`,
     checkConf: shQuote(check),
     e2eConf: shQuote(e2e),
+    stack: options.design || '',
   };
 }
 
-function templateBlocks(kit, file) {
-  const text = read(path.join(kit, 'kit', 'templates', file));
+function templateBlocks(kit, file, src = CORE) {
+  const text = read(path.join(kit, src.templates, file));
   return [...text.matchAll(/^\{\{block:([a-z0-9-]+)\}\}$/gm)].map((m) => m[1]);
 }
 
-export function renderTemplate(kit, file, vars, options) {
+export function renderTemplate(kit, file, vars, options, src = CORE) {
   const out = [];
-  for (const line of lf(read(path.join(kit, 'kit', 'templates', file))).split('\n')) {
+  for (const line of lf(read(path.join(kit, src.templates, file))).split('\n')) {
     const m = line.match(/^\{\{block:([a-z0-9-]+)\}\}$/);
     if (!m) out.push(fill(line, vars));
-    else if (enabled(m[1], options)) out.push(...blockLines(m[1], policy(kit, m[1])));
+    else if (enabled(m[1], options)) out.push(...blockLines(m[1], policy(kit, m[1], src)));
   }
   return out.join('\n').replace(/\n{3,}/g, '\n\n');
 }
@@ -142,7 +154,56 @@ export function desired(kit, options) {
     items.set(`.agents/skills/${rel}`, { file: `.agents/skills/${rel}`, body });
     items.set(`.claude/skills/${rel}`, { file: `.claude/skills/${rel}`, body });
   }
+  if (options.design) addDesignItems(kit, options, items);
   return items;
+}
+
+function addDesignItems(kit, options, items) {
+  items.set('AGENTS.md#design', { file: 'AGENTS.md', name: 'design', body: policy(kit, 'design', DESIGN) });
+  for (const name of templateBlocks(kit, 'DESIGN.md', DESIGN)) {
+    items.set(`DESIGN.md#${name}`, { file: 'DESIGN.md', name, body: policy(kit, name, DESIGN) });
+  }
+  const files = path.join(kit, DESIGN_DIR, 'files');
+  for (const rel of listFiles(files)) items.set(rel, { file: rel, body: read(path.join(files, rel)) });
+  const skills = path.join(kit, DESIGN_DIR, 'skills');
+  for (const rel of listFiles(skills)) {
+    const body = read(path.join(skills, rel));
+    items.set(`.agents/skills/${rel}`, { file: `.agents/skills/${rel}`, body });
+    items.set(`.claude/skills/${rel}`, { file: `.claude/skills/${rel}`, body });
+  }
+}
+
+// Writes what the repository owns after the first install: DESIGN.md, the adapter page and the design/ scaffold. Never overwrites.
+// The adapter page is the repository's because the design-system skill fills it from the setup that worked.
+function addDesignFiles(kit, repo, options, vars, report) {
+  if (!options.design) return;
+  const target = path.join(repo, 'DESIGN.md');
+  if (!fs.existsSync(target)) {
+    write(target, renderTemplate(kit, 'DESIGN.md', vars, options, DESIGN));
+    report.changed.push('DESIGN.md');
+  } else {
+    let text = read(target);
+    for (const name of templateBlocks(kit, 'DESIGN.md', DESIGN)) {
+      if (readBlock(text, name) === null) text = insertBlock(text, name, policy(kit, name, DESIGN));
+    }
+    write(target, text);
+  }
+  const adapter = path.join(repo, 'docs', 'design', 'adapter.md');
+  if (!fs.existsSync(adapter)) {
+    write(adapter, read(path.join(kit, DESIGN_DIR, 'adapters', `${options.design}.md`)));
+    report.changed.push('docs/design/adapter.md');
+  }
+  const scaffold = path.join(kit, DESIGN_DIR, 'scaffold');
+  for (const rel of listFiles(scaffold)) {
+    const file = path.join(repo, rel);
+    if (fs.existsSync(file)) continue;
+    write(file, fill(read(path.join(scaffold, rel)), vars));
+    report.changed.push(rel);
+  }
+}
+
+function removeEmptyParents(repo, file) {
+  for (let dir = path.dirname(file); dir !== path.resolve(repo) && fs.readdirSync(dir).length === 0; dir = path.dirname(dir)) fs.rmdirSync(dir);
 }
 
 function readManifest(repo) {
@@ -207,14 +268,15 @@ export function init(repo, { name, autonomy = 'A0', check: checkCommand, e2e, op
   const options = { ...DEFAULT_OPTIONS, ...given };
   const report = { changed: [], conflicts: [], notes: [] };
   if (!CI_MODES.includes(options.ci)) throw new Error(`ci takes ${CI_MODES.join(', ')}`);
+  requireStack(kit, options);
   const vars = templateVars(repo, { name, autonomy, check: checkCommand, e2e }, options);
 
   const existing = adoptExisting(kit, repo, report);
   let agents = existing ?? renderTemplate(kit, 'AGENTS.md', vars, options);
+  for (const item of desired(kit, options).values()) {
+    if (item.file === 'AGENTS.md' && readBlock(agents, item.name) === null) agents = insertBlock(agents, item.name, item.body);
+  }
   if (existing !== null) {
-    for (const blockName of templateBlocks(kit, 'AGENTS.md')) {
-      if (enabled(blockName, options) && readBlock(agents, blockName) === null) agents = insertBlock(agents, blockName, policy(kit, blockName));
-    }
     report.notes.push('AGENTS.md kept its own text: compare it with the kit template sections (What this is, Owner, Autonomy, Check, Layout, Invariants, Traps)');
   } else {
     report.changed.push('AGENTS.md');
@@ -246,6 +308,7 @@ export function init(repo, { name, autonomy = 'A0', check: checkCommand, e2e, op
     write(target, fill(read(path.join(scaffold, rel)), vars));
     report.changed.push(rel);
   }
+  addDesignFiles(kit, repo, options, vars, report);
 
   const managed = {};
   for (const [key, item] of desired(kit, options)) {
@@ -291,9 +354,11 @@ export function update(repo, { force = false, options: given = {} } = {}, kit = 
   const manifest = readManifest(repo);
   if (!manifest) throw new Error(`${MANIFEST} is missing: use "init"`);
   const options = { ...DEFAULT_OPTIONS, ...manifest.options, ...given };
+  requireStack(kit, options);
   const want = desired(kit, options);
   const managed = {};
   const report = { changed: [], conflicts: [], notes: [] };
+  addDesignFiles(kit, repo, options, templateVars(repo, {}, options), report);
   const keys = new Set([...Object.keys(manifest.managed), ...want.keys()]);
 
   for (const key of keys) {
@@ -312,7 +377,10 @@ export function update(repo, { force = false, options: given = {} } = {}, kit = 
     } else if (!wanted) {
       if (have !== null) {
         if (item.name) write(file, removeBlock(read(file), item.name));
-        else fs.rmSync(file);
+        else {
+          fs.rmSync(file);
+          removeEmptyParents(repo, file);
+        }
         report.changed.push(`${key} (removed)`);
       }
     } else {
@@ -388,7 +456,7 @@ function parseArgs(argv) {
     else if (a === '--semantic-commits') args.semanticCommits = true;
     else if (a === '--no-human-only-commits') args.humanOnlyCommits = false;
     else if (a === '--human-only-commits') args.humanOnlyCommits = true;
-    else if (['--name', '--autonomy', '--ci', '--check', '--e2e'].includes(a)) args[a.slice(2)] = argv[++i];
+    else if (['--name', '--autonomy', '--ci', '--check', '--e2e', '--with', '--without', '--stack'].includes(a)) args[a.slice(2)] = argv[++i];
     else args._.push(a);
   }
   return args;
@@ -404,8 +472,10 @@ function printReport(report) {
 const USAGE = `agent-kit ${kitVersion()}
   init <repo> [--name N] [--autonomy A0|A1|A2|A3] [--check CMD] [--e2e CMD] [--ci none|light|full]
               [--no-semantic-commits] [--no-human-only-commits]
+              [--with design --stack STACK]
   check <repo>
   update <repo> [--force] [--ci none|light|full] [--[no-]semantic-commits] [--[no-]human-only-commits]
+                [--with design --stack STACK | --without design]
   install [--write]      compare (or write) your global instruction files and skills`;
 
 function main(argv) {
@@ -416,6 +486,13 @@ function main(argv) {
   if ('humanOnlyCommits' in args) options.humanOnlyCommits = args.humanOnlyCommits;
   if (args.ci) options.ci = args.ci;
   if (args.ci && !CI_MODES.includes(args.ci)) throw new Error(`--ci takes ${CI_MODES.join(', ')}`);
+  if (args.with && args.with !== 'design') throw new Error('--with takes design');
+  if (args.without && args.without !== 'design') throw new Error('--without takes design');
+  if (args.with && args.without) throw new Error('--with and --without exclude each other');
+  if (args.with && !args.stack) throw new Error('--with design needs --stack <stack>');
+  if (args.stack && !args.with) throw new Error('--stack needs --with design');
+  if (args.with) options.design = args.stack;
+  if (args.without) options.design = false;
   if (args.autonomy && !/^A[0-3]$/.test(args.autonomy)) throw new Error('--autonomy takes A0, A1, A2 or A3');
 
   if (command === 'init' && repo) {

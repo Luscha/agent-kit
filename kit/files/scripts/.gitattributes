@@ -2,3 +2,4 @@
 kit-check text eol=lf
 signoff text eol=lf
 signoff.conf text eol=lf
+design-check text eol=lf

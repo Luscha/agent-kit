@@ -10,6 +10,7 @@ Shared rules, skills and checks for coding agents. One source of text, copied in
 | `kit/templates/` | `AGENTS.md` and `REVIEW.md` for a new repository. `{{block:name}}` lines become marked blocks. |
 | `kit/files/` | Files the kit owns in a repository: `CLAUDE.md`, the commit hook, `scripts/kit-check`, the CI workflow, the ADR template, the guide for people. |
 | `kit/scaffold/` | Files created once and then owned by the repository: the glossary and the ADR index. |
+| `kit/modules/` | Optional modules. `design/` holds the design module: template, policies, adapter pages, scaffold, check script and five skills. |
 | `skills/` | Skills in the Agent Skills format, copied to `.agents/skills/` and `.claude/skills/` of each repository and to your personal skill folders. |
 | `personal/` | Your own layer: global rules, Windows notes, the `promote-memory` skill, and `install.json` (which policies and which tool paths). |
 | `tools/` | `agent-kit.mjs` and its tests. Node 20 or later, no dependencies. |
@@ -30,13 +31,36 @@ Everything outside the markers belongs to the repository. `.agent-kit.json` reco
 
 ```sh
 node tools/agent-kit.mjs init <repo> [--name N] [--autonomy A0|A1|A2|A3] [--check CMD] [--e2e CMD] [--ci none|light|full]
-                         [--no-semantic-commits] [--no-human-only-commits]
+                         [--no-semantic-commits] [--no-human-only-commits] [--with design --stack STACK]
 node tools/agent-kit.mjs check <repo>     # drift: edited here, changed in the kit, new in the kit
 node tools/agent-kit.mjs update <repo>    # replace untouched managed text; report the edited text as a conflict
+                                          # also takes --with design --stack STACK, or --without design
 node tools/agent-kit.mjs install          # compare your global files and skills with the kit; --write applies
 ```
 
 `init` and `update` write files and never commit. Review the diff, then commit on a branch.
+
+## Design module
+
+For a product with a UI. Install it with `init` or `update`:
+
+```sh
+node tools/agent-kit.mjs update <repo> --with design --stack react-native
+node tools/agent-kit.mjs update <repo> --without design
+```
+
+It adds:
+
+- `DESIGN.md`: a short method (a kit block) and the repository's own sections.
+- One line in `AGENTS.md` that points to `DESIGN.md`.
+- Five skills in `.agents/skills/` and `.claude/skills/`: `design-references`, `design-mockup`, `design-system`, `design-ux` and `design-review`.
+- The adapter page of the stack in `docs/design/adapter.md`, created once and then owned by the repository.
+- `scripts/design-check`, which `kit-check` runs. It matches the images in `design/references/` with the rows of their `README.md`.
+- The `design/` scaffold, created once and then owned by the repository.
+
+The stacks are the files in `kit/modules/design/adapters/`: `android-compose`, `ios-swiftui`, `react`, `react-native`, `vue` and `web-components`. Each page starts as a stub. The `design-system` skill fills it in the product repository from the first setup that works; copy the filled page back here.
+
+The module adds no step to a change with no visual or UX part. `--without design` removes the kit's files and blocks and keeps `design/` and the text of `DESIGN.md`.
 
 ## Signoff and CI minutes
 

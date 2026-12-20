@@ -1,0 +1,49 @@
+#!/bin/sh
+# Matches the images in design/references/ with the rows of its README.md. It comes from agent-kit: change it there.
+# Exit status 1 when any check fails.
+set -u
+cd "$(git rev-parse --show-toplevel 2>/dev/null || pwd)" || exit 1
+
+refs=design/references
+[ -d "$refs" ] || exit 0
+
+images=$(find "$refs" -type f | LC_ALL=C sort | while IFS= read -r f; do
+  rel=${f#"$refs"/}
+  [ "$rel" = README.md ] && continue
+  case $(printf '%s' "$rel" | tr 'A-Z' 'a-z') in
+    *.png|*.jpg|*.jpeg|*.webp|*.gif|*.avif) printf '%s\n' "$rel" ;;
+  esac
+done)
+
+rows=
+if [ -f "$refs/README.md" ]; then
+  rows=$(tr -d '\r' < "$refs/README.md" | awk -F'|' '
+    function trim(s) { gsub(/^[ \t`]+|[ \t`]+$/, "", s); return s }
+    NF >= 7 {
+      file = trim($2); take = trim($5)
+      if (file == "File" || file ~ /^[-: ]*$/) next
+      flag = (take == "" || take ~ /^-+$/) ? "empty" : "ok"
+      print flag, file
+    }')
+fi
+
+rowfiles=$(printf '%s\n' "$rows" | sed -n 's/^[a-z]* //p')
+
+problems=$(
+  printf '%s\n' "$images" | while IFS= read -r img; do
+    [ -n "$img" ] || continue
+    printf '%s\n' "$rowfiles" | grep -Fxq -- "$img" ||
+      printf 'design-check: %s/%s has no row in %s/README.md\n' "$refs" "$img" "$refs"
+  done
+  printf '%s\n' "$rows" | while read -r flag file; do
+    [ -n "$file" ] || continue
+    if ! printf '%s\n' "$images" | grep -Fxq -- "$file"; then
+      printf 'design-check: %s/README.md names %s, which does not exist\n' "$refs" "$file"
+    elif [ "$flag" = empty ]; then
+      printf 'design-check: %s/README.md row %s has no take\n' "$refs" "$file"
+    fi
+  done
+)
+[ -z "$problems" ] && exit 0
+printf '%s\n' "$problems"
+exit 1

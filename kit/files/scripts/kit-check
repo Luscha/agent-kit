@@ -107,5 +107,7 @@ for f in AGENTS.md REVIEW.md docs/GLOSSARY.md; do
   [ -z "$open" ] || warn "$f has open TODOs under: $open"
 done
 
+[ -f scripts/design-check ] && { sh scripts/design-check || status=1; }
+
 [ "$status" -eq 0 ] && echo "kit-check: ok"
 exit "$status"
