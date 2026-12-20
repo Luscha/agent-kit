@@ -493,7 +493,7 @@ test('kit-check flags the paths of the person who runs it, not every user path',
   init(repo, { check: 'true' });
   const { env, home } = person('kitter');
   const adr = path.join(repo, 'docs/adr/0001-runner-folders.md');
-  fs.writeFileSync(adr, '# 0001. Runner folders\n\nThe runner works in /home/cybuild/r2.\n');
+  fs.writeFileSync(adr, '# 0001. Runner folders\n\nThe runner works in /home/cybuild/r2. It reads `GET /users/me/checks`.\n');
   const other = kitCheck(repo, env);
   assert.equal(other.status, 0, other.stdout);
 

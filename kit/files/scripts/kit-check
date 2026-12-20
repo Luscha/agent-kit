@@ -42,7 +42,7 @@ fi
 # A macOS or Windows home is personal whoever runs the check; a Linux home is personal only when it is the
 # runner's own, because docs name Linux users' homes as examples of the product's machines.
 ere() { printf '%s' "$1" | sed 's/[][\\.*^$+?(){}|]/\\&/g'; }
-personal='/Users/[A-Za-z0-9._-]+/|[A-Za-z]:[\\/]+Users[\\/]+[A-Za-z0-9._-]+|/private/tmp/|[\\/]scratchpad[\\/]'
+personal='/Users/[A-Za-z0-9._-]+/|[A-Za-z]:[\\/]+[Uu][Ss][Ee][Rr][Ss][\\/]+[A-Za-z0-9._-]+|/private/tmp/|[\\/]scratchpad[\\/]'
 user=${USER:-${USERNAME:-$(id -un 2>/dev/null)}}
 [ -n "$user" ] && personal="$personal|/home/$(ere "$user")([^A-Za-z0-9._-]|\$)"
 case ${HOME:-/} in /) ;; *) personal="$personal|$(ere "${HOME%/}")([^A-Za-z0-9._-]|\$)" ;; esac
@@ -58,10 +58,10 @@ while IFS= read -r f; do
       size=$(tr -d '\r' < "$f" | awk '/^<!-- agent-kit:begin /{ kit = 1 } !kit { print } /^<!-- agent-kit:end /{ kit = 0 }' | wc -c | tr -d ' ')
       [ "$size" -le 12288 ] || fail "$f holds $size bytes of its own text; the limit is 12288: move procedures to skills and plans to docs" ;;
   esac
-  grep -niIE "$personal" "$f" | while IFS= read -r hit; do
+  grep -nIE "$personal" "$f" | while IFS= read -r hit; do
     printf 'kit-check: %s:%s\n' "$f" "$hit"
   done
-  grep -qiIE "$personal" "$f" && fail "$f holds a personal or temporary path (lines above): use a repository-relative path"
+  grep -qIE "$personal" "$f" && fail "$f holds a personal or temporary path (lines above): use a repository-relative path"
   if grep -q 'agent-kit:begin' "$f"; then
     bad=$(tr -d '\r' < "$f" | awk '
       /^<!-- agent-kit:begin [a-z0-9-]+ -->$/ { if (open != "") bad = bad " nested:" $3; open = $3; next }
