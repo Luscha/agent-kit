@@ -52,7 +52,7 @@ node tools/agent-kit.mjs update <repo> --without design
 
 It adds:
 
-- `DESIGN.md`: a short method (a kit block) and the repository's own sections.
+- `DESIGN.md`: a short method and the rules of the journey player (two kit blocks), and the repository's own sections.
 - One line in `AGENTS.md` that points to `DESIGN.md`.
 - Five skills in `.agents/skills/` and `.claude/skills/`: `design-references`, `design-mockup`, `design-system`, `design-ux` and `design-review`.
 - The adapter page of the stack in `docs/design/adapter.md`, created once and then owned by the repository.

@@ -5,7 +5,7 @@ Five stages, each with one skill. A stage starts only when the stage before it i
 1. References: `design-references`. Write the brief and collect annotated reference images.
 2. UI mockup: `design-mockup`. Build two or three directions, then choose one. Set the look and the primitives.
 3. Design system: `design-system`. Build the tokens, the components and the catalog from the mockup.
-4. UX pass: `design-ux`. Take one journey at a time from discovery to wireframe, acceptance and wiring.
+4. UX pass: `design-ux`. Take one journey at a time from discovery to wireframe, acceptance and wiring. The person walks each journey in the journey player.
 5. Review: `design-review`. A different model checks the images of a finished stage against the target.
 
 Rules:

@@ -2,6 +2,8 @@
 
 {{block:design-method}}
 
+{{block:journey-player}}
+
 ## Stack
 
 {{stack}}
